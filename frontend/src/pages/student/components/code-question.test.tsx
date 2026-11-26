@@ -118,7 +118,7 @@ vi.mock("@/components/ui/latex-text", () => ({
   renderLatexInHtml: (value: string) => value,
 }));
 
-vi.mock("@monaco-editor/react", () => ({
+vi.mock("./exam-code-editor", () => ({
   default: function MockMonacoEditor({
     language,
     value,
@@ -709,7 +709,7 @@ describe("CodeQuestion", () => {
     await user.click(screen.getByRole("button", { name: "查看标准输入参考代码" }));
 
     expect(screen.getByText("标准输入参考")).toBeInTheDocument();
-    expect(screen.getByText(/系统会把测试数据写入标准输入/)).toBeInTheDocument();
+    expect(screen.getByText(/评测系统通过标准输入/)).toBeInTheDocument();
     expect(screen.getByText(/import sys/)).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText("选择语言"), "javascript");

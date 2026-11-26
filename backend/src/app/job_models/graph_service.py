@@ -7,20 +7,29 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
+from app.job_models.graph_assessments import assessment_items
 from app.job_models.graph_schemas import (
     GraphCourseCard,
     GraphCourseFocusResponse,
     GraphCourseKnowledgePoint,
     GraphJobCard,
     GraphJobFocusResponse,
+    GraphKnowledgePointSkill,
     GraphLayoutPayload,
     GraphOverviewResponse,
     GraphLinkedSkill,
     GraphLayoutScope,
+    GraphPointAssessment,
+    GraphSkillCourseDetail,
     GraphSkillCourseMapping,
+    GraphSkillCoursePoint,
+    GraphSkillDetailResponse,
     GraphSkillKnowledgePoint,
+    GraphSkillMappingWrite,
+    GraphSkillPointLink,
+    GraphSkillQuestion,
     GraphSkillSummary,
     SkillCourseMappingCreate,
 )
@@ -36,6 +45,17 @@ from app.job_models.models import (
     SkillKnowledgePoint,
 )
 from app.learning.models import Direction, KnowledgePoint
+from app.questions.models import Question, question_knowledge_points
+from app.teacher_courses.access import (
+    course_nodes,
+    course_read_filter,
+    material_read_filter,
+    question_read_filter,
+)
+
+
+SKILL_QUESTION_PREVIEW_LIMIT = 3
+CONFIRMED_MAPPING_STATUSES = ("confirmed", "active")
 
 
 class GraphNotFoundError(Exception):
@@ -48,6 +68,10 @@ class GraphConflictError(Exception):
 
 class GraphValidationError(Exception):
     """Requested graph mutation violates graph rules."""
+
+
+class GraphPermissionError(Exception):
+    """The user cannot manage the requested mapping target."""
 
 
 def _descendant_ids(
@@ -70,8 +94,10 @@ async def _get_skill_for_org(
     *,
     skill_id: uuid.UUID,
     org_id: uuid.UUID,
+    current_only: bool = False,
+    lock: bool = False,
 ) -> Skill | None:
-    result = await db.execute(
+    query = (
         select(Skill)
         .join(CompetencyDimension, Skill.dimension_id == CompetencyDimension.id)
         .join(JobModelVersion, CompetencyDimension.model_version_id == JobModelVersion.id)
@@ -85,7 +111,11 @@ async def _get_skill_for_org(
             JobModel.org_id == org_id,
         )
     )
-    return result.scalar_one_or_none()
+    if current_only:
+        query = query.where(JobModel.current_version_id == JobModelVersion.id)
+    if lock:
+        query = query.with_for_update(of=Skill)
+    return await db.scalar(query)
 
 
 async def _get_course_subtree_ids(db: AsyncSession, course_root_id: uuid.UUID) -> set[uuid.UUID]:
@@ -98,7 +128,13 @@ async def _get_course_subtree_ids(db: AsyncSession, course_root_id: uuid.UUID) -
     return {course_root_id} | _descendant_ids(course_root_id, children_by_parent)
 
 
-async def get_graph_overview(db: AsyncSession, *, org_id: uuid.UUID) -> GraphOverviewResponse:
+async def get_graph_overview(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    is_admin: bool,
+) -> GraphOverviewResponse:
     """Build the default panorama payload for the graph workspace."""
 
     model_result = await db.execute(
@@ -114,8 +150,19 @@ async def get_graph_overview(db: AsyncSession, *, org_id: uuid.UUID) -> GraphOve
     )
     models = list(model_result.scalars().unique().all())
 
+    course_query = (
+        select(KnowledgePoint)
+        .options(selectinload(KnowledgePoint.direction).selectinload(Direction.major))
+        .where(KnowledgePoint.parent_id.is_(None), KnowledgePoint.deleted_at.is_(None))
+        .order_by(KnowledgePoint.name)
+    )
+    if not is_admin:
+        course_query = course_query.where(course_read_filter(user_id))
+    root_courses = (await db.scalars(course_query)).all()
+
     mapping_result = await db.execute(
         select(SkillCourseMapping).where(
+            SkillCourseMapping.course_root_knowledge_point_id.in_([course.id for course in root_courses]),
             SkillCourseMapping.deleted_at.is_(None),
             SkillCourseMapping.status != "rejected",
         )
@@ -132,10 +179,14 @@ async def get_graph_overview(db: AsyncSession, *, org_id: uuid.UUID) -> GraphOve
     visible_skill_ids: set[uuid.UUID] = set()
     for model in models:
         version = model.current_version
-        dimensions = version.dimensions if version is not None else []
+        dimensions = version.dimensions if version is not None and version.deleted_at is None else []
         model_skill_count = 0
         for dimension in dimensions:
+            if dimension.deleted_at is not None:
+                continue
             for skill in dimension.skills:
+                if skill.deleted_at is not None:
+                    continue
                 visible_skill_ids.add(skill.id)
                 model_skill_count += 1
                 skills.append(
@@ -145,7 +196,7 @@ async def get_graph_overview(db: AsyncSession, *, org_id: uuid.UUID) -> GraphOve
                         dimension_name=dimension.name,
                         name=skill.name,
                         level=skill.level,
-                        knowledge_point_count=len(skill.knowledge_points),
+                        knowledge_point_count=sum(kp.deleted_at is None for kp in skill.knowledge_points),
                         course_mapping_count=len(mappings_by_skill.get(skill.id, [])),
                     )
                 )
@@ -184,20 +235,15 @@ async def get_graph_overview(db: AsyncSession, *, org_id: uuid.UUID) -> GraphOve
     for kp_id, parent_id in kp_rows.all():
         children_by_parent[parent_id].append(kp_id)
 
-    resource_rows = await db.execute(
+    resource_query = (
         select(LearningResource.node_id, func.count(LearningResource.id))
         .where(LearningResource.node_type == "kp", LearningResource.deleted_at.is_(None))
         .group_by(LearningResource.node_id)
     )
+    if not is_admin:
+        resource_query = resource_query.where(material_read_filter(user_id))
+    resource_rows = await db.execute(resource_query)
     resource_count_by_node = {node_id: count for node_id, count in resource_rows.all()}
-
-    course_result = await db.execute(
-        select(KnowledgePoint)
-        .options(selectinload(KnowledgePoint.direction).selectinload(Direction.major))
-        .where(KnowledgePoint.parent_id.is_(None), KnowledgePoint.deleted_at.is_(None))
-        .order_by(KnowledgePoint.name)
-    )
-    root_courses = list(course_result.scalars().unique().all())
 
     courses: list[GraphCourseCard] = []
     for course in root_courses:
@@ -210,7 +256,7 @@ async def get_graph_overview(db: AsyncSession, *, org_id: uuid.UUID) -> GraphOve
                 major_name=course.direction.major.name if course.direction and course.direction.major else None,
                 direction_name=course.direction.name if course.direction else None,
                 child_knowledge_point_count=len(descendants),
-                mapped_skill_count=len(mapped_skill_ids_by_course.get(course.id, set())),
+                mapped_skill_count=len(mapped_skill_ids_by_course.get(course.id, set()) & visible_skill_ids),
                 resource_count=sum(resource_count_by_node.get(node_id, 0) for node_id in subtree_ids),
             )
         )
@@ -462,14 +508,261 @@ async def get_course_focus(
     )
 
 
+async def get_skill_detail(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    skill_id: uuid.UUID,
+    is_admin: bool,
+    can_edit_mappings: bool,
+    can_read_questions: bool,
+    can_read_assessments: bool,
+) -> GraphSkillDetailResponse:
+    skill = await _get_skill_for_org(db, skill_id=skill_id, org_id=org_id, current_only=True)
+    if skill is None:
+        raise GraphNotFoundError("技能不存在或已更换版本")
+
+    skill_points_query = (
+        select(SkillKnowledgePoint)
+        .where(SkillKnowledgePoint.skill_id == skill_id, SkillKnowledgePoint.deleted_at.is_(None))
+        .order_by(SkillKnowledgePoint.sort_order, SkillKnowledgePoint.id)
+    )
+    skill_points = (await db.scalars(skill_points_query)).all()
+    names_by_id = {point.id: point.name for point in skill_points}
+
+    course_query = (
+        select(KnowledgePoint.id, KnowledgePoint.name, SkillCourseMapping.status)
+        .join(SkillCourseMapping, SkillCourseMapping.course_root_knowledge_point_id == KnowledgePoint.id)
+        .where(
+            KnowledgePoint.parent_id.is_(None),
+            KnowledgePoint.deleted_at.is_(None),
+            SkillCourseMapping.skill_id == skill_id,
+            SkillCourseMapping.deleted_at.is_(None),
+            SkillCourseMapping.status != "rejected",
+        )
+    )
+    if not is_admin:
+        course_query = course_query.where(course_read_filter(user_id))
+    courses = {
+        course_id: GraphSkillCourseDetail(id=course_id, name=name, mapping_status=mapping_status)
+        for course_id, name, mapping_status in (await db.execute(course_query)).all()
+    }
+
+    points: dict[uuid.UUID, GraphSkillCoursePoint] = {}
+    if names_by_id:
+        nodes = course_nodes(user_id, include_all=is_admin)
+        parent = aliased(KnowledgePoint)
+        links = await db.execute(
+            select(
+                SkillKpMapping.skill_kp_id,
+                SkillKpMapping.status,
+                nodes.c.course_id,
+                nodes.c.course_name,
+                KnowledgePoint.id,
+                KnowledgePoint.name,
+                KnowledgePoint.parent_id,
+                parent.name,
+            )
+            .select_from(SkillKpMapping)
+            .join(nodes, nodes.c.id == SkillKpMapping.knowledge_point_id)
+            .join(KnowledgePoint, KnowledgePoint.id == nodes.c.id)
+            .outerjoin(parent, parent.id == KnowledgePoint.parent_id)
+            .join(SkillKnowledgePoint, SkillKnowledgePoint.id == SkillKpMapping.skill_kp_id)
+            .where(
+                SkillKpMapping.skill_kp_id.in_(names_by_id),
+                SkillKpMapping.deleted_at.is_(None),
+                SkillKpMapping.status != "rejected",
+            )
+            .order_by(parent.name, KnowledgePoint.sort_order, KnowledgePoint.name, SkillKnowledgePoint.sort_order)
+        )
+        for source_id, mapping_status, course_id, course_name, point_id, point_name, parent_id, parent_name in links:
+            course = courses.setdefault(course_id, GraphSkillCourseDetail(id=course_id, name=course_name))
+            if point_id == course_id:
+                # Some older knowledge mappings pointed directly at the course root.
+                course.mapping_status = course.mapping_status or mapping_status
+                continue
+            if point_id not in points:
+                points[point_id] = GraphSkillCoursePoint(
+                    id=point_id,
+                    name=point_name,
+                    parent_name=parent_name if parent_id != course_id else None,
+                )
+                course.knowledge_points.append(points[point_id])
+            points[point_id].links.append(GraphSkillPointLink(
+                skill_knowledge_point_id=source_id,
+                skill_knowledge_point_name=names_by_id[source_id],
+                status=mapping_status,
+            ))
+
+    if can_read_questions and points:
+        knowledge_point_id = question_knowledge_points.c.knowledge_point_id
+        questions = (
+            select(
+                knowledge_point_id,
+                Question.id,
+                Question.title,
+                func.count().over(partition_by=knowledge_point_id).label("question_count"),
+                func.row_number().over(
+                    partition_by=knowledge_point_id,
+                    order_by=(Question.updated_at.desc(), Question.id),
+                ).label("position"),
+            )
+            .join(Question, Question.id == question_knowledge_points.c.question_id)
+            .where(knowledge_point_id.in_(points), Question.deleted_at.is_(None))
+        )
+        if not is_admin:
+            questions = questions.where(question_read_filter(user_id))
+        ranked = questions.subquery()
+        rows = await db.execute(
+            select(ranked.c.knowledge_point_id, ranked.c.id, ranked.c.title, ranked.c.question_count)
+            .where(ranked.c.position <= SKILL_QUESTION_PREVIEW_LIMIT)
+            .order_by(ranked.c.knowledge_point_id, ranked.c.position)
+        )
+        for point_id, question_id, title, count in rows:
+            points[point_id].question_count = count
+            points[point_id].questions.append(GraphSkillQuestion(id=question_id, title=title))
+
+    if can_read_assessments and points:
+        items = assessment_items(points.keys(), user_id=user_id, org_id=org_id, is_admin=is_admin).subquery()
+        rows = await db.execute(
+            select(items.c.point_id, items.c.exam_id, items.c.title, items.c.category, func.count())
+            .group_by(items.c.point_id, items.c.exam_id, items.c.title, items.c.category, items.c.created_at)
+            .order_by(items.c.created_at.desc(), items.c.exam_id)
+        )
+        for point_id, exam_id, title, category, question_count in rows:
+            points[point_id].assessments.append(
+                GraphPointAssessment(id=exam_id, title=title, category=category, question_count=question_count)
+            )
+
+    return GraphSkillDetailResponse(
+        description=skill.description,
+        skill_knowledge_points=[
+            GraphSkillKnowledgePoint(id=point.id, skill_id=skill_id, name=point.name, difficulty=point.difficulty)
+            for point in skill_points
+        ],
+        courses=sorted(courses.values(), key=lambda course: (course.name, course.id)),
+        can_edit_mappings=can_edit_mappings,
+        can_read_questions=can_read_questions,
+    )
+
+
+async def get_knowledge_point_skills(
+    db: AsyncSession,
+    *,
+    knowledge_point_id: uuid.UUID,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    is_admin: bool,
+) -> list[GraphKnowledgePointSkill]:
+    nodes = course_nodes(user_id, include_all=is_admin)
+    if not await db.scalar(select(nodes.c.id).where(nodes.c.id == knowledge_point_id)):
+        raise GraphNotFoundError("课程知识点不存在")
+
+    rows = await db.execute(
+        select(Skill, CompetencyDimension.name, JobModel.id, JobModel.job_role, SkillKnowledgePoint, SkillKpMapping.status)
+        .select_from(SkillKpMapping)
+        .join(SkillKnowledgePoint, SkillKnowledgePoint.id == SkillKpMapping.skill_kp_id)
+        .join(Skill, Skill.id == SkillKnowledgePoint.skill_id)
+        .join(CompetencyDimension, CompetencyDimension.id == Skill.dimension_id)
+        .join(JobModelVersion, JobModelVersion.id == CompetencyDimension.model_version_id)
+        .join(JobModel, JobModel.current_version_id == JobModelVersion.id)
+        .where(
+            SkillKpMapping.knowledge_point_id == knowledge_point_id,
+            SkillKpMapping.status != "rejected",
+            SkillKpMapping.deleted_at.is_(None),
+            SkillKnowledgePoint.deleted_at.is_(None),
+            Skill.deleted_at.is_(None),
+            CompetencyDimension.deleted_at.is_(None),
+            JobModelVersion.deleted_at.is_(None),
+            JobModel.deleted_at.is_(None),
+            JobModel.org_id == org_id,
+        )
+        .order_by(JobModel.job_role, CompetencyDimension.sort_order, Skill.sort_order, SkillKnowledgePoint.sort_order)
+    )
+    by_skill: dict[uuid.UUID, GraphKnowledgePointSkill] = {}
+    for skill, dimension_name, job_id, job_role, point, mapping_status in rows:
+        if skill.id not in by_skill:
+            by_skill[skill.id] = GraphKnowledgePointSkill(
+                skill_id=skill.id,
+                skill_name=skill.name,
+                job_model_id=job_id,
+                job_role=job_role,
+                dimension_name=dimension_name,
+            )
+        by_skill[skill.id].links.append(GraphSkillPointLink(
+            skill_knowledge_point_id=point.id,
+            skill_knowledge_point_name=point.name,
+            status=mapping_status,
+        ))
+    return list(by_skill.values())
+
+
+async def save_skill_mapping(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    skill_id: uuid.UUID,
+    is_admin: bool,
+    can_edit_job_model: bool,
+    data: GraphSkillMappingWrite,
+) -> None:
+    skill = await _get_skill_for_org(db, skill_id=skill_id, org_id=org_id, current_only=True, lock=True)
+    if skill is None:
+        raise GraphNotFoundError("技能不存在或已更换版本")
+
+    nodes = course_nodes(user_id, include_all=is_admin)
+    target_query = (
+        select(nodes.c.course_id, nodes.c.course_owner_id).where(nodes.c.id == data.knowledge_point_id)
+    )
+    target = (await db.execute(target_query)).one_or_none()
+    if target is None:
+        raise GraphNotFoundError("课程或知识点不存在")
+    course_id, course_owner_id = target
+    if not can_edit_job_model and course_owner_id != user_id:
+        raise GraphPermissionError("只能为自己的课程补录岗位技能映射")
+
+    source_id = data.skill_knowledge_point_id
+    if data.knowledge_point_id == course_id:
+        if source_id is not None:
+            raise GraphValidationError("请选择具体课程知识点")
+    else:
+        source = await db.get(SkillKnowledgePoint, source_id) if source_id is not None else None
+        if source is None or source.skill_id != skill_id or source.deleted_at is not None:
+            raise GraphValidationError("请选择该技能下有效的岗位知识点")
+        mapping = await db.get(SkillKpMapping, (source_id, data.knowledge_point_id))
+        if mapping is None:
+            db.add(SkillKpMapping(
+                skill_kp_id=source.id,
+                knowledge_point_id=data.knowledge_point_id,
+                created_by=user_id,
+            ))
+        elif mapping.deleted_at is not None or mapping.status not in CONFIRMED_MAPPING_STATUSES:
+            mapping.deleted_at = None
+            mapping.status = "confirmed"
+            mapping.match_type = "manual"
+            mapping.confidence = 1.0
+            mapping.created_by = user_id
+
+    await create_skill_course_mapping(
+        db,
+        org_id=org_id,
+        user_id=user_id,
+        data=SkillCourseMappingCreate(skill_id=skill_id, course_root_knowledge_point_id=course_id),
+        allow_existing=True,
+    )
+
+
 async def create_skill_course_mapping(
     db: AsyncSession,
     *,
     org_id: uuid.UUID,
     user_id: uuid.UUID,
     data: SkillCourseMappingCreate,
+    allow_existing: bool = False,
 ) -> GraphSkillCourseMapping:
-    skill = await _get_skill_for_org(db, skill_id=data.skill_id, org_id=org_id)
+    skill = await _get_skill_for_org(db, skill_id=data.skill_id, org_id=org_id, lock=True)
     if skill is None:
         raise GraphNotFoundError("Skill not found")
 
@@ -487,18 +780,24 @@ async def create_skill_course_mapping(
             SkillCourseMapping.status != "rejected",
         )
     )
-    if duplicate_result.scalar_one_or_none() is not None:
-        raise GraphConflictError("Skill is already mapped to this course")
-
-    mapping = SkillCourseMapping(
-        skill_id=data.skill_id,
-        course_root_knowledge_point_id=data.course_root_knowledge_point_id,
-        relation_type=data.relation_type,
-        match_type=data.match_type,
-        status=data.status,
-        created_by=user_id,
-    )
-    db.add(mapping)
+    mapping = duplicate_result.scalar_one_or_none()
+    if mapping is not None:
+        if not allow_existing:
+            raise GraphConflictError("Skill is already mapped to this course")
+        if mapping.status not in CONFIRMED_MAPPING_STATUSES:
+            mapping.status = data.status
+            mapping.match_type = data.match_type
+            mapping.created_by = user_id
+    else:
+        mapping = SkillCourseMapping(
+            skill_id=data.skill_id,
+            course_root_knowledge_point_id=data.course_root_knowledge_point_id,
+            relation_type=data.relation_type,
+            match_type=data.match_type,
+            status=data.status,
+            created_by=user_id,
+        )
+        db.add(mapping)
     await db.flush()
     return GraphSkillCourseMapping(
         id=mapping.id,
@@ -520,7 +819,7 @@ async def delete_skill_course_mapping(
     if mapping is None or mapping.deleted_at is not None:
         raise GraphNotFoundError("Mapping not found")
 
-    skill = await _get_skill_for_org(db, skill_id=mapping.skill_id, org_id=org_id)
+    skill = await _get_skill_for_org(db, skill_id=mapping.skill_id, org_id=org_id, lock=True)
     if skill is None:
         raise GraphNotFoundError("Mapping not found")
 

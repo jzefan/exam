@@ -16,17 +16,18 @@ router = APIRouter()
 UPLOAD_DIR = Path(__file__).resolve().parents[3] / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
-ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
-ALLOWED_DOC_TYPES = {
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+FILE_EXTENSIONS = {
+    **IMAGE_EXTENSIONS,
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/pdf": ".pdf",
 }
-ALLOWED_FILE_TYPES = ALLOWED_IMAGE_TYPES | ALLOWED_DOC_TYPES
 MAX_FILE_SIZE = 10 * 1024 * 1024
 
 
 @router.post("/image")
 async def upload_image(file: UploadFile) -> dict[str, str]:
-    if file.content_type not in ALLOWED_IMAGE_TYPES:
+    if file.content_type not in IMAGE_EXTENSIONS:
         raise HTTPException(
             status_code=400,
             detail=f"不支持的文件类型: {file.content_type}。支持: png, jpeg, gif, webp",
@@ -36,7 +37,7 @@ async def upload_image(file: UploadFile) -> dict[str, str]:
     if len(contents) > MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail="文件大小不能超过 10MB")
 
-    ext = Path(file.filename or "image.png").suffix or ".png"
+    ext = IMAGE_EXTENSIONS[file.content_type]
     filename = f"{uuid.uuid4().hex}{ext}"
     filepath = UPLOAD_DIR / filename
     filepath.write_bytes(contents)
@@ -46,17 +47,17 @@ async def upload_image(file: UploadFile) -> dict[str, str]:
 
 @router.post("/file")
 async def upload_file(file: UploadFile) -> dict[str, str]:
-    if file.content_type not in ALLOWED_FILE_TYPES:
+    if file.content_type not in FILE_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail="不支持的文件类型，仅支持图片与 Word(docx) 文件。",
+            detail="仅支持 PNG、JPG、GIF、WebP、Word (.docx) 和 PDF。",
         )
 
     contents = await file.read()
     if len(contents) > MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail="文件大小不能超过 10MB")
 
-    ext = Path(file.filename or "attachment").suffix or (".docx" if file.content_type in ALLOWED_DOC_TYPES else ".png")
+    ext = FILE_EXTENSIONS[file.content_type]
     filename = f"{uuid.uuid4().hex}{ext}"
     filepath = UPLOAD_DIR / filename
     filepath.write_bytes(contents)
@@ -64,8 +65,9 @@ async def upload_file(file: UploadFile) -> dict[str, str]:
     return {"url": f"/api/uploads/files/{filename}"}
 
 
-@router.get("/files/{filename}")
-async def serve_file(filename: str, user: OptionalUser, db: Annotated[AsyncSession, Depends(get_db)]) -> FileResponse:
+async def resolve_uploaded_file(
+    db: AsyncSession, filename: str, user_id: uuid.UUID | None, *, allow_admin: bool = False,
+) -> Path:
     safe_name = Path(filename).name
     filepath = UPLOAD_DIR / safe_name
     if not filepath.exists():
@@ -87,7 +89,13 @@ async def serve_file(filename: str, user: OptionalUser, db: Annotated[AsyncSessi
         await require_material_access(
             db,
             resource,
-            user.id if user else None,
-            is_admin=bool(user and await user_has_role(db, user.id, "platform_admin")),
+            user_id,
+            is_admin=bool(allow_admin and user_id and await user_has_role(db, user_id, "platform_admin")),
         )
+    return filepath
+
+
+@router.get("/files/{filename}")
+async def serve_file(filename: str, user: OptionalUser, db: Annotated[AsyncSession, Depends(get_db)]) -> FileResponse:
+    filepath = await resolve_uploaded_file(db, filename, user.id if user else None, allow_admin=True)
     return FileResponse(filepath, headers={"Cache-Control": "private, no-store"})

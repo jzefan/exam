@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 import uuid
 
@@ -242,6 +243,189 @@ async def test_paper_import_recognize_and_confirm_creates_paper(client, db_sessi
 
 
 @pytest.mark.asyncio
+async def test_paper_import_markdown_keeps_numbered_steps_and_fences_in_their_questions(
+    client, admin_token, monkeypatch,
+):
+    async def recognize_each_number_as_a_question(prompt):
+        boundaries = prompt.rsplit("文本：", 1)[-1].count("[Q]")
+        return [
+            {"type": "short_answer", "content_text": f"识别片段 {index}", "answer_text": "示例答案"}
+            for index in range(boundaries)
+        ]
+
+    monkeypatch.setattr(
+        "app.questions.service._request_doc_recognition_questions", recognize_each_number_as_a_question,
+    )
+    raw_text = """# Python 试卷
+
+## 第 1 题
+
+- **题型**：编程
+- **题干**：
+  1.（12分）数据处理
+  1. 检查输入。
+  2. 显示结果。
+- **答案**：
+  ````python
+  def display(value):
+      print(value)
+  ## 第 99 题
+  ````
+- **解析**：检查输出。
+
+---
+
+## 第 2 题
+
+- **题型**：简答
+- **难度**：简单
+- **题干**：
+  1.（8分）写出 `print("ok")` 的输出。
+  ```python
+  if True:
+      print("ok")
+  ```
+- **答案**：
+  ```text
+  ok
+  ```
+"""
+    response = await client.post(
+        "/api/papers/import/recognize",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"file_name": "python.md", "source_format": "md", "raw_text": raw_text},
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["summary"]["total"] == 2
+    first, second = result["drafts"]
+    assert [first["question_number"], second["question_number"]] == [1, 2]
+    assert [first["type"], second["type"]] == ["code", "short_answer"]
+    assert "1. 检查输入。\n2. 显示结果。" in first["content_text"]
+    assert first["answer_text"] == "def display(value):\n    print(value)\n## 第 99 题"
+    assert first["analysis"] == "检查输出。"
+    assert 'if True:\n    print("ok")' in second["content_text"]
+    assert second["answer_text"] == "ok"
+    assert second["difficulty"] < 3
+
+    confirmed = await client.post(
+        f"/api/papers/import/sessions/{result['session_id']}/confirm",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "title": "Python 试卷",
+            "drafts": [{**draft, "review_status": "approved"} for draft in result["drafts"]],
+        },
+    )
+    assert confirmed.status_code == 201, confirmed.text
+    content = confirmed.json()["questions"][1]["question"]["content"]
+    assert content["text"] == second["content_text"]
+    assert '<pre><code class="language-python">if True:\n    print(&quot;ok&quot;)</code></pre>' in content["html"]
+    assert '<code class="question-inline-code">print(&quot;ok&quot;)</code>' in content["html"]
+
+
+@pytest.mark.asyncio
+async def test_paper_import_json_preserves_metadata_and_question_fields(client, db_session):
+    teacher = await _teacher(db_session)
+    client.headers.update({"Authorization": f"Bearer {create_access_token(teacher.id, '')}"})
+    document = {
+        "试卷名称": "计算机基础试卷",
+        "description": "课堂测验",
+        "questions": [
+            {
+                "题型": "多选题",
+                "题干": "以下哪些是 Python 的内置类型？",
+                "options": {"a": "list", "B": "dict", "C": "DataFrame"},
+                "答案": ["a", "B"],
+                "解析": "list 和 dict 都是内置类型。",
+                "难度": "较易",
+            },
+            {
+                "type": "true_false",
+                "content_text": "Python 字符串可以原地修改。",
+                "answer": False,
+                "difficulty": 3,
+            },
+            {
+                "type": "fill_in",
+                "content": {"text": "二进制使用数字 ___ 和 ___。"},
+                "answer": {"correct": [0, 1]},
+            },
+        ],
+    }
+    response = await client.post(
+        "/api/papers/import/recognize-file",
+        files={"file": ("upload.JSON", json.dumps(document, ensure_ascii=False).encode("utf-8-sig"), "application/json")},
+    )
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["mode"] == "template"
+    assert preview["title"] == document["试卷名称"]
+    assert preview["description"] == document["description"]
+    assert preview["summary"]["total"] == 3
+    assert [draft["answer_text"] for draft in preview["drafts"]] == ["A、B", "错误", "0；1"]
+    assert all(draft["review_status"] == "pending" for draft in preview["drafts"])
+
+    session_url = f"/api/papers/import/sessions/{preview['session_id']}"
+    session = (await client.get(session_url)).json()
+    assert session["source_format"] == "json"
+    assert session["preview_payload"]["title"] == preview["title"]
+
+    confirm_response = await client.post(
+        f"{session_url}/confirm",
+        json={
+            "title": preview["title"],
+            "description": preview["description"],
+            "drafts": [{**draft, "review_status": "approved"} for draft in preview["drafts"]],
+        },
+    )
+    assert confirm_response.status_code == 201, confirm_response.text
+    saved = confirm_response.json()
+    assert saved["title"] == document["试卷名称"]
+    assert saved["description"] == document["description"]
+    choice, judgement, fill = [item["question"] for item in saved["questions"]]
+    assert choice["type"] == "choice"
+    assert choice["content"]["text"] == document["questions"][0]["题干"]
+    assert choice["options"] == {"A": "list", "B": "dict", "C": "DataFrame"}
+    assert choice["answer"]["correct"] == ["A", "B"]
+    assert choice["analysis"] == document["questions"][0]["解析"]
+    assert choice["difficulty"] == 2
+    assert judgement["answer"]["correct"] is False
+    assert fill["answer"]["correct"] == ["0", "1"]
+    assert fill["difficulty"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("file_content", "message"),
+    [
+        (b"{", "JSON 格式错误"),
+        (b'{"questions":[]}', "试卷名称不能为空"),
+        (b'{"title":"Exam","questions":[]}', "题目列表须包含至少 1 道题"),
+        (
+            b'{"title":"Exam","questions":[{"type":"true_false","answer":false}]}',
+            "第 1 道题的题干不能为空",
+        ),
+        (
+            b'{"title":"Exam","questions":[{"type":"short_answer","content_text":"Q","answer":"A","difficulty":9}]}',
+            "第 1 道题的难度须为 1 至 5 的整数或难度名称",
+        ),
+        (
+            b'{"title":"Exam","questions":[{"type":"choice","content_text":"Q","options":["A","B"],"answer":"C"}]}',
+            "第 1 道选择题的答案须使用已定义的选项编号",
+        ),
+    ],
+)
+async def test_paper_import_json_reports_invalid_content(client, admin_token, file_content, message):
+    response = await client.post(
+        "/api/papers/import/recognize-file",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        files={"file": ("invalid.json", file_content, "application/json")},
+    )
+    assert response.status_code == 400, response.text
+    assert message in response.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_paper_import_recognize_file_extracts_docx_tables(client, db_session, monkeypatch):
     teacher = await _teacher(db_session)
     client.headers.update({"Authorization": f"Bearer {create_access_token(teacher.id, '')}"})
@@ -298,6 +482,115 @@ async def test_paper_import_recognize_file_extracts_docx_tables(client, db_sessi
     assert payload["summary"]["total"] == 1
     assert payload["drafts"][0]["content_text"] == "下面关于数据分析说法正确的是？"
     assert prompts and "[Q]" in prompts[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("create_session", [True, False], ids=["paper", "questions"])
+async def test_paired_paper_import_matches_sections_and_materializes_deepseek_json(
+    client, db_session, admin_token, monkeypatch, create_session,
+):
+    import httpx
+
+    from app.config import settings
+
+    paper_text = (
+        "一、简答题（共 1 小题）\n1.（5 分）说明变量的用途。\n"
+        "二、程序填空题（共 1 小题）\n1.（5 分）为列表添加元素：_____。"
+    )
+    answer_text = (
+        "二、程序填空题（共 1 小题）\n1.（5 分）append；评分标准：方法名正确得 5 分。\n"
+        "一、简答题（共 1 小题）\n1.（5 分）引用数据；评分标准：说明引用。"
+    )
+    seen = set()
+
+    def deepseek(request):
+        payload = json.loads(request.content)
+        assert request.url.path.endswith("/chat/completions")
+        assert payload["response_format"] == {"type": "json_object"}
+        source = json.loads(payload["messages"][1]["content"])
+        section = source["试卷"][0]
+        assert source["参考答案"].startswith(section)
+        assert source["预计题数"] == 1
+        seen.add(section)
+        is_fill = section == "二"
+        output = {
+            "questions": [{
+                "question_number": 1,
+                "type": "fill_in" if is_fill else "short_answer",
+                "content_text": "为列表添加元素：_____。" if is_fill else "说明变量的用途。",
+                "answer_text": "append" if is_fill else "引用数据",
+                "analysis": "方法名正确得 5 分。" if is_fill else "说明引用。",
+                "difficulty": 2 if is_fill else 3,
+            }],
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
+
+    monkeypatch.setattr(settings, "deepseek_api_key", "local-test-key")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(deepseek)) as model:
+        monkeypatch.setattr("app.questions.service._get_http_client", lambda: model)
+        response = await client.post(
+            "/api/papers/import/recognize-file",
+            params={"create_session": str(create_session).lower()},
+            files={
+                "file": ("paper.md", paper_text.encode(), "text/markdown"),
+                "answer_file": ("answers.md", answer_text.encode(), "text/markdown"),
+            },
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert seen == {"一", "二"}
+    assert preview["summary"]["total"] == 2
+    assert [(draft["question_number"], draft["answer_text"]) for draft in preview["drafts"]] == [
+        (1, "引用数据"), (1, "append"),
+    ]
+    assert preview["drafts"][1]["analysis"] == "方法名正确得 5 分。"
+    assert preview["drafts"][1]["difficulty"] == 2
+    if not create_session:
+        assert preview["session_id"] is None
+        assert (await db_session.scalars(select(PaperImportSession))).all() == []
+        return
+
+    session_url = f"/api/papers/import/sessions/{preview['session_id']}"
+    result = await client.get(session_url, headers={"Authorization": f"Bearer {admin_token}"})
+    assert result.json()["preview_payload"]["answer_file_name"] == "answers.md"
+    confirmed = await client.post(
+        f"{session_url}/confirm",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "title": "双文件导入试卷",
+            "drafts": [{**draft, "review_status": "approved"} for draft in preview["drafts"]],
+        },
+    )
+    assert confirmed.status_code == 201, confirmed.text
+    assert confirmed.json()["questions"][1]["question"]["answer"] == {"correct": ["append"]}
+
+
+@pytest.mark.asyncio
+async def test_paired_paper_import_rejects_partial_model_results(client, admin_token, monkeypatch):
+    from app.config import settings
+
+    calls = 0
+
+    async def incomplete_model(**_kwargs):
+        nonlocal calls
+        calls += 1
+        return json.dumps({"questions": [{"question_number": 1, "type": "short_answer", "content_text": "题干"}]})
+
+    monkeypatch.setattr(settings, "deepseek_api_key", "local-test-key")
+    monkeypatch.setattr("app.papers.paired_import._request_openai_compatible_text", incomplete_model)
+    text = "一、简答题（共 2 小题）\n1.（5 分）第一题\n2.（5 分）第二题".encode()
+    response = await client.post(
+        "/api/papers/import/recognize-file",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        files={
+            "file": ("paper.md", text, "text/markdown"),
+            "answer_file": ("answers.md", text, "text/markdown"),
+        },
+    )
+    assert response.status_code == 503
+    assert "应有 2 道题，实际识别到 1 道" in response.json()["detail"]
+    assert calls == 2
 
 
 @pytest.mark.asyncio

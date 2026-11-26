@@ -41,6 +41,7 @@ import { apiClient } from "@/lib/api";
 import {
   buildCodeQuestionContent,
   extractCodeQuestionDetails,
+  type CodeQuestionDetails,
   type CodeQuestionMode,
 } from "./code-question-mode";
 
@@ -107,6 +108,17 @@ function pointsToAnswerHtml(points: string[]): string {
     .filter(Boolean)
     .map((point) => `<p>${escapeAnswerHtml(point)}</p>`)
     .join("");
+}
+
+function hasRichTextContent(html: string): boolean {
+  return /<(img|table)\b/i.test(html) || Boolean(htmlToPlainText(html));
+}
+
+function hasCodeDetails(details: CodeQuestionDetails): boolean {
+  const { mode, examples, sampleTests, ...fields } = details;
+  return mode === "function"
+    || Object.values(fields).some((value) => value.trim())
+    || [...examples, ...sampleTests].some((item) => Object.values(item).some((value) => value.trim()));
 }
 
 // 把答案 HTML 还原成逐行的纯文本要点（textContent 不保留块级换行，需先把块标签转成换行）。
@@ -239,6 +251,7 @@ interface QuestionEditFormContentProps {
   showHeader?: boolean;
   showQuestionBankAndTags?: boolean;
   allowTypeChange?: boolean;
+  isNewQuestion?: boolean;
   variant?: "page" | "dialog";
 }
 
@@ -255,6 +268,7 @@ export function QuestionEditFormContent({
   showHeader = true,
   showQuestionBankAndTags = true,
   allowTypeChange = true,
+  isNewQuestion = false,
   variant = "page",
 }: QuestionEditFormContentProps) {
   const { data: identity } = useGetIdentity<{ primary_org?: { role_name?: string } | null }>();
@@ -262,6 +276,7 @@ export function QuestionEditFormContent({
   const originalUiType = getInitialUiQuestionType(question);
   const [uiType, setUiType] = useState<UIQuestionType>(originalUiType);
   const [pendingUiType, setPendingUiType] = useState<UIQuestionType | null>(null);
+  const [showTypeChangeNotice, setShowTypeChangeNotice] = useState(false);
   const type = toBackendQuestionType(uiType);
   const isChoice = type === "choice";
   const isMultiChoice = uiType === "multi_choice";
@@ -370,15 +385,26 @@ export function QuestionEditFormContent({
   const requestTypeChange = (value: string) => {
     const nextUiType = value as UIQuestionType;
     if (nextUiType === uiType) return;
-    setPendingUiType(nextUiType);
+
+    const hasDraftContent = isNewQuestion && (
+      hasRichTextContent(form.contentHtml) || hasRichTextContent(form.analysis)
+      || (isChoice && (options.some((option) => hasRichTextContent(option.value)) || selectedAnswers.some((key) => key !== "A")))
+      || (type === "true_false" && form.answer === "false")
+      || (type === "fill_in" && fillBlanks.some((blank) => blank.trim()))
+      || ((type === "short_answer" || type === "essay") && hasRichTextContent(answerHtml))
+      || (type === "code" && (form.answer.trim() || hasCodeDetails(codeDetails)))
+    );
+    if (!isNewQuestion || hasDraftContent) {
+      setPendingUiType(nextUiType);
+    } else {
+      applyTypeChange(nextUiType);
+    }
   };
 
-  const applyTypeChange = () => {
-    if (!pendingUiType) return;
-
+  const applyTypeChange = (nextUiType: UIQuestionType, confirmed = false) => {
     const previousType = type;
-    const nextType = toBackendQuestionType(pendingUiType);
-    setUiType(pendingUiType);
+    const nextType = toBackendQuestionType(nextUiType);
+    setUiType(nextUiType);
 
     if (nextType === "choice") {
       setOptions((prev) =>
@@ -393,7 +419,7 @@ export function QuestionEditFormContent({
       );
       setSelectedAnswers((prev) => {
         const next = prev.length > 0 ? prev : ["A"];
-        return pendingUiType === "multi_choice" ? next : [next[0]];
+        return nextUiType === "multi_choice" ? next : [next[0]];
       });
       updateField("answer", "");
     } else if (nextType === "true_false") {
@@ -406,13 +432,14 @@ export function QuestionEditFormContent({
       updateField("answer", "");
     }
 
-    // 切换到简答/论述题时，用当前纯文本答案播种富文本编辑器。
     if (nextType === "short_answer" || nextType === "essay") {
+      const previousAnswer = previousType === "code" ? form.answer.split("\n") : previousType === "fill_in" ? fillBlanks : [];
       setAnswerHtml((prev) =>
-        prev.trim() ? prev : pointsToAnswerHtml(form.answer.split("\n")),
+        hasRichTextContent(prev) ? prev : pointsToAnswerHtml(previousAnswer),
       );
     }
 
+    setShowTypeChangeNotice(confirmed);
     setPendingUiType(null);
   };
 
@@ -578,7 +605,7 @@ export function QuestionEditFormContent({
               ) : null}
             </div>
 
-            {uiType !== originalUiType ? (
+            {showTypeChangeNotice && uiType !== originalUiType ? (
               <Alert className="border-blue-200 bg-blue-50/80 text-blue-950">
                 <AlertTriangle className="h-4 w-4" />
                 <AlertTitle>题型已调整</AlertTitle>
@@ -1121,7 +1148,7 @@ export function QuestionEditFormContent({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={applyTypeChange}>确认修改</AlertDialogAction>
+            <AlertDialogAction onClick={() => { if (pendingUiType) applyTypeChange(pendingUiType, true); }}>确认修改</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

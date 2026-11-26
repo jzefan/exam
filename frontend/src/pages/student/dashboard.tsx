@@ -15,7 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { canStudentRetakeExam, getEffectiveStudentExamStatus } from "./utils";
+import { canStudentRetakeExam, getEffectiveStudentExamStatus, studentExamTakeHref } from "./utils";
 import { getStudentDateLocale, getStudentLocale, tStudent } from "./i18n";
 import { StudentPendingExamCard } from "./components/student-pending-exam-card";
 
@@ -23,6 +23,7 @@ type ExamStatus = "upcoming" | "ongoing" | "completed" | "closed";
 
 interface IMyExam {
   id: string;
+  classroom_mode?: boolean;
   title: string;
   description: string | null;
   status: ExamStatus;
@@ -95,6 +96,7 @@ export function StudentDashboard() {
     resource: "exams",
     pagination: { currentPage: 1, pageSize: 100 },
     sorters: [{ field: "start_time", order: "desc" }],
+    queryOptions: { refetchInterval: 10000 },
   });
   const { query: wrongAnswersQuery } = useList({
     resource: "wrong-answers",
@@ -170,7 +172,7 @@ export function StudentDashboard() {
         {activeExam && (
           <button
             className="w-full rounded-2xl border border-primary/20 bg-primary/8 p-4 text-left"
-            onClick={() => navigate(`/my-exams/${activeExam.id}/take`)}
+            onClick={() => navigate(studentExamTakeHref(activeExam))}
           >
             <span className="text-xs font-bold text-primary uppercase tracking-wide">进行中</span>
             <p className="mt-1 font-bold text-foreground truncate">{activeExam.title}</p>
@@ -179,7 +181,7 @@ export function StudentDashboard() {
         {nextExam && (
           <button
             className="w-full rounded-2xl border border-border bg-muted/30 p-4 text-left"
-            onClick={() => navigate(`/my-exams/${nextExam.id}/take`)}
+            onClick={() => navigate(studentExamTakeHref(nextExam))}
           >
             <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">即将开始</span>
             <p className="mt-1 font-semibold text-foreground truncate">{nextExam.title}</p>
@@ -312,7 +314,8 @@ export function StudentDashboard() {
                       durationMinutes={exam.duration_minutes}
                       createdByName={exam.created_by_name}
                       status={exam.effectiveStatus === "ongoing" ? "ongoing" : "upcoming"}
-                      onAction={() => navigate(`/my-exams/${exam.id}/take`)}
+                      classroomMode={exam.classroom_mode}
+                      onAction={() => navigate(studentExamTakeHref(exam))}
                     />
                   );
                 })}

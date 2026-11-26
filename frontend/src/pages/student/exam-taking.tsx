@@ -156,6 +156,10 @@ export function ExamTaking({ examIdOverride, onSubmitted }: ExamTakingProps = {}
         })
         .catch((err) => {
           if (!cancelled) {
+            if (err?.response?.data?.detail?.code === "classroom_mode") {
+              navigate(`/my-exams/${id}/classroom`, { replace: true });
+              return;
+            }
             setLoadError(
               translateStudentError(err?.response?.data?.detail, locale),
             );
@@ -167,7 +171,7 @@ export function ExamTaking({ examIdOverride, onSubmitted }: ExamTakingProps = {}
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [id, isRetake]);
+  }, [id, isRetake, navigate]);
 
   /* ---- Exam taking hook ---- */
   const {

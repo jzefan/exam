@@ -80,6 +80,95 @@ class SkillCourseMappingCreate(BaseModel):
     status: str = "confirmed"
 
 
+class GraphSkillQuestion(BaseModel):
+    id: uuid.UUID
+    title: str
+
+
+class GraphSkillPointLink(BaseModel):
+    skill_knowledge_point_id: uuid.UUID
+    skill_knowledge_point_name: str
+    status: str
+
+
+class GraphKnowledgePointSkill(GraphLinkedSkill):
+    links: list[GraphSkillPointLink] = Field(default_factory=list)
+
+
+class GraphPointAssessment(BaseModel):
+    id: uuid.UUID
+    title: str
+    category: str
+    question_count: int
+
+
+class GraphSkillCoursePoint(BaseModel):
+    id: uuid.UUID
+    name: str
+    parent_name: str | None
+    links: list[GraphSkillPointLink] = Field(default_factory=list)
+    question_count: int = 0
+    questions: list[GraphSkillQuestion] = Field(default_factory=list)
+    assessments: list[GraphPointAssessment] = Field(default_factory=list)
+
+
+class GraphSkillCourseDetail(BaseModel):
+    id: uuid.UUID
+    name: str
+    mapping_status: str | None = None
+    knowledge_points: list[GraphSkillCoursePoint] = Field(default_factory=list)
+
+
+class GraphSkillDetailResponse(BaseModel):
+    description: str | None
+    skill_knowledge_points: list[GraphSkillKnowledgePoint]
+    courses: list[GraphSkillCourseDetail]
+    can_edit_mappings: bool
+    can_read_questions: bool
+
+
+class GraphSkillMappingWrite(BaseModel):
+    knowledge_point_id: uuid.UUID
+    skill_knowledge_point_id: uuid.UUID | None = None
+
+
+class GraphCourseCoverage(BaseModel):
+    total_points: int
+    mapped_points: int
+    course_count: int
+    course_only_count: int
+
+
+class GraphAssessmentCoverage(BaseModel):
+    assessed_points: int
+    question_count: int
+    exam_count: int
+    practice_count: int
+
+
+class GraphStudentPerformance(BaseModel):
+    score_rate: float | None
+    student_count: int
+    answer_count: int
+    question_count: int
+
+
+class GraphCoverageMetrics(BaseModel):
+    course: GraphCourseCoverage
+    assessment: GraphAssessmentCoverage | None
+    performance: GraphStudentPerformance | None
+
+
+class GraphSkillAnalysis(GraphCoverageMetrics):
+    skill_id: uuid.UUID
+    skill_name: str
+    dimension_name: str
+
+
+class GraphJobAnalysis(GraphCoverageMetrics):
+    skills: list[GraphSkillAnalysis]
+
+
 class GraphLayoutPayload(BaseModel):
     id: uuid.UUID
     scope_type: str

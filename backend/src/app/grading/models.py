@@ -119,6 +119,7 @@ class GradingTask(BaseModel):
     deduction_rules: Mapped[list] = mapped_column(json_field, default=list, nullable=False)
     fatal_error_rules: Mapped[list] = mapped_column(json_field, default=list, nullable=False)
     prompt_template_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    teacher_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     role_binding_version: Mapped[int] = mapped_column(
         Integer, ForeignKey("grading_role_bindings.version", ondelete="RESTRICT"), nullable=False
     )

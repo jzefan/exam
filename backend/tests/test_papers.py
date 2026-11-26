@@ -9,7 +9,7 @@ from app.learning.models import KnowledgePoint
 from app.papers.models import Paper, PaperImportSession, PaperQuestion, PaperQuestionKnowledgeSuggestion, PaperSourceType
 from app.papers.schemas import PaperCreate, PaperImportRecognizeRequest, PaperQuestionItem, PaperUpdate
 from app.papers.service import (
-    create_import_session_from_recognition,
+    recognize_import_text,
     create_paper,
     get_paper_by_id,
     list_papers_for_user,
@@ -124,10 +124,8 @@ D. 改变业务含义
 答案：B
 """
 
-    _session, recognition = await create_import_session_from_recognition(
-        db_session,
-        user=teacher,
-        request=PaperImportRecognizeRequest(file_name="paper.docx", raw_text=raw_text, source_format="docx"),
+    recognition = await recognize_import_text(
+        PaperImportRecognizeRequest(file_name="paper.docx", raw_text=raw_text, source_format="docx"),
     )
 
     assert recognition.summary.total == 1

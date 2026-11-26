@@ -255,7 +255,7 @@ async def list_question_banks(
     rows = result.all()
 
     no_bank_stmt = select(func.count()).select_from(Question).where(
-        Question.deleted_at.is_(None), Question.question_bank_id.is_(None)
+        Question.deleted_at.is_(None), Question.question_bank_id.is_(None), Question.exam_only.is_(False),
     )
     if not is_platform_admin:
         no_bank_stmt = no_bank_stmt.where(teacher_owned_resource_filter(Question, user.id))
@@ -335,16 +335,18 @@ async def clear_question_bank_questions(db: AsyncSession, bank: QuestionBank) ->
 
 # --- Question ---
 
-def _question_scope_query(*, user: User | None, is_platform_admin: bool) -> Select:
+def _question_scope_query(*, user: User | None, is_platform_admin: bool, include_exam_only: bool = False) -> Select:
     query = select(Question).where(Question.deleted_at.is_(None))
+    if not include_exam_only:
+        query = query.where(Question.exam_only.is_(False))
     if user is not None and not is_platform_admin:
         query = query.where(question_read_filter(user.id))
     return query
 
 
-def _question_base_query(*, user: User | None, is_platform_admin: bool) -> Select:
+def _question_base_query(*, user: User | None, is_platform_admin: bool, include_exam_only: bool = False) -> Select:
     return (
-        _question_scope_query(user=user, is_platform_admin=is_platform_admin)
+        _question_scope_query(user=user, is_platform_admin=is_platform_admin, include_exam_only=include_exam_only)
         .options(
             joinedload(Question.creator),
             joinedload(Question.question_bank),
@@ -429,7 +431,9 @@ def _normalize_choice_content(
     return {**content, "multi": _choice_answer_is_multi(answer)}
 
 
-async def create_question(db: AsyncSession, data: QuestionCreate, user_id: uuid.UUID) -> Question:
+async def create_question(
+    db: AsyncSession, data: QuestionCreate, user_id: uuid.UUID, *, exam_only: bool = False,
+) -> Question:
     question = Question(
         type=data.type,
         title=data.title,
@@ -443,6 +447,7 @@ async def create_question(db: AsyncSession, data: QuestionCreate, user_id: uuid.
         created_by=user_id,
         owner_id=user_id,
         question_bank_id=data.question_bank_id,
+        exam_only=exam_only,
     )
 
     if data.tag_ids:
@@ -461,6 +466,7 @@ async def create_question(db: AsyncSession, data: QuestionCreate, user_id: uuid.
         _question_base_query(
             user=None,
             is_platform_admin=True,
+            include_exam_only=exam_only,
         ).where(Question.id == question.id)
     )
     return created.unique().scalar_one()  # type: ignore[return-value]
@@ -2806,7 +2812,7 @@ def _save_image_bytes(data: bytes, ext: str) -> tuple[str, str]:
 
 
 def _extract_pdf_text_and_images(
-    file_bytes: bytes,
+    file_bytes: bytes, *, layout: bool = False,
 ) -> tuple[str, dict[str, str], int]:
     """Extract text + unique images from PDF.
 
@@ -2826,7 +2832,7 @@ def _extract_pdf_text_and_images(
     with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
         page_texts: list[str] = []
         for page in pdf.pages:
-            text = page.extract_text() or ""
+            text = (page.extract_text(layout=True) if layout else page.extract_text()) or ""
 
             image_markers: list[str] = []
             for image in page.images:
@@ -3648,6 +3654,7 @@ async def _request_openai_compatible_text(
     system_prompt: str,
     max_tokens: int,
     timeout: float,
+    json_object: bool = False,
 ) -> str:
     """OpenAI-compatible chat-completion call returning raw content string."""
     if not api_key:
@@ -3665,6 +3672,7 @@ async def _request_openai_compatible_text(
             ],
             "temperature": 0.1,
             "max_tokens": max_tokens,
+            **({"response_format": {"type": "json_object"}} if json_object else {}),
         },
         timeout=timeout,
     )
@@ -3672,7 +3680,11 @@ async def _request_openai_compatible_text(
     if response.status_code >= 400:
         raise RuntimeError(response.text.strip() or f"{provider_name} 分析失败")
 
-    content = response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+    choices = response.json().get("choices") or [{}]
+    choice = choices[0]
+    if json_object and choice.get("finish_reason") == "length":
+        raise RuntimeError(f"{provider_name} 返回的 JSON 未完成")
+    content = choice.get("message", {}).get("content", "")
     if not isinstance(content, str) or not content.strip():
         raise RuntimeError(f"{provider_name} 没有返回分析结果")
     return content
@@ -3856,7 +3868,7 @@ async def recognize_question_document(
 
     # 标准模板（题型/题目内容/答案/解析/难度）只要字段齐全，纯正则就能稳定还原
     # 题干、选项、答案和解析，因此直接短路返回，不调用大模型。题目导入（fast）
-    # 与试卷导入（ai_full，见 papers.service.create_import_session_from_recognition）
+    # 与试卷导入（ai_full，见 papers.service.recognize_import_text）
     # 共用这里，所以两个入口都能省掉这次调用；用户在页面上手动点「AI 重新识别」
     # 时会带 force_ai，仍然走下面的智能识别。
     template_drafts = None if payload.force_ai else build_standard_template_drafts(payload)
@@ -3993,6 +4005,7 @@ async def _existing_question_signatures(db: AsyncSession, user_id: uuid.UUID) ->
         select(Question).where(
             Question.owner_id == user_id,
             Question.deleted_at.is_(None),
+            Question.exam_only.is_(False),
         )
     )
     return {

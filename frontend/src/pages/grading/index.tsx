@@ -27,6 +27,7 @@ import { CodeBlock } from "@/components/ui/code-block";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -45,6 +46,7 @@ import { QuestionPreviewCard } from "@/components/questions/question-preview-car
 import { LatexText } from "@/components/ui/latex-text";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks/use-viewport";
+import { useToast } from "@/hooks/use-toast";
 import { dimensionLabel } from "@/lib/dimension-display";
 import type { IQuestion } from "@/types";
 import {
@@ -67,6 +69,7 @@ import {
 } from "./api";
 import { clearRecentGradingTask, rememberRecentGradingTask } from "./recent-task";
 import { WholePaperView } from "./whole-paper-view";
+import { QuestionAIGradingForm } from "@/pages/exams/question-ai-grading-form";
 
 type ExpandedStage = "primary" | "review" | "arbiter";
 type GradingAttachment = {
@@ -340,6 +343,9 @@ export function GradingCenterPage() {
   >({});
   const [selectedQuestionRef, setSelectedQuestionRef] = useState<string | null>(initialQuestionRef);
   const [questionDetail, setQuestionDetail] = useState<GradingQuestionDetailResponse | null>(null);
+  const { toast } = useToast();
+  const [showQuestionRegrade, setShowQuestionRegrade] = useState(false);
+  const [regradingQuestion, setRegradingQuestion] = useState<{ examId: string; questionId: string } | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialTaskId);
   const requestedTaskIdRef = useRef<string | null>(initialTaskId);
   const selectedTaskIdRef = useRef(selectedTaskId);
@@ -577,6 +583,9 @@ export function GradingCenterPage() {
       if (draft !== undefined) {
         setManualScore(draft);
         setAutoScoreReason(null);
+      } else if (hydratedPayload.confirmed_score != null) {
+        setManualScore(String(hydratedPayload.confirmed_score));
+        setAutoScoreReason(null);
       } else if (!hasAnswer) {
         setManualScore("0");
         setAutoScoreReason("该考生未提交答案，评分自动设为0分");
@@ -813,6 +822,29 @@ export function GradingCenterPage() {
   }, [selectedTaskId]);
 
   useEffect(() => {
+    if (!regradingQuestion) return;
+    const { examId, questionId } = regradingQuestion;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function checkGrading() {
+      try {
+        const detail = await apiRequest<GradingQuestionDetailResponse>(`/grading/inbox/questions/${examId}/${questionId}`);
+        if (cancelled) return;
+        if (!detail.candidates.some((candidate) => ["待评分", "评分中", "pending", "running"].includes(candidate.status))) {
+          setRegradingQuestion(null);
+          void loadInbox();
+          return;
+        }
+      } catch {
+        if (cancelled) return;
+      }
+      timer = setTimeout(checkGrading, 3000);
+    }
+    timer = setTimeout(checkGrading, 3000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [regradingQuestion]);
+
+  useEffect(() => {
     if (!selectedTaskId) return;
     void markCandidateViewed(selectedTaskId);
   }, [selectedTaskId]);
@@ -912,8 +944,8 @@ export function GradingCenterPage() {
       return false;
     }
 
-    const suggestedScore = candidateDetail.suggested_score;
-    const scoreChanged = suggestedScore == null || scoreValue !== suggestedScore;
+    const currentScore = candidateDetail.confirmed_score ?? candidateDetail.suggested_score;
+    const scoreChanged = currentScore == null || scoreValue !== currentScore;
 
     scoreSubmitInFlightRef.current = true;
     setReportError(null);
@@ -1420,6 +1452,11 @@ export function GradingCenterPage() {
   };
 
   const questionSummary = formatQuestionSummary(questionDetail);
+  const questionRegradeButton = questionDetail?.exam_id && gradingMode === "question" ? (
+    <Button variant="outline" size="sm" onClick={() => setShowQuestionRegrade(true)}>
+      按提示词重评本题
+    </Button>
+  ) : null;
   const questionPreview = useMemo(() => toQuestionPreview(questionDetail), [questionDetail]);
   const hasVisibleQuestions = filteredExamGroups.length > 0;
   const hasAnswerAttachment = (candidateDetail?.attachment_refs?.length ?? 0) > 0;
@@ -1517,6 +1554,23 @@ export function GradingCenterPage() {
           if (!open) setPreviewAttachment(null);
         }}
       />
+      {showQuestionRegrade && questionDetail?.exam_id ? (
+        <Dialog open onOpenChange={setShowQuestionRegrade}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>按提示词重评本题</DialogTitle>
+              <DialogDescription>对本题所有学生的最新提交重新评分。</DialogDescription>
+            </DialogHeader>
+            <QuestionAIGradingForm key={questionDetail.question_key} examId={questionDetail.exam_id}
+              questionId={questionDetail.question_id} actionLabel="开始重新评分" onQueued={(count) => {
+                setShowQuestionRegrade(false);
+                if (!questionDetail.exam_id || !count) return;
+                setRegradingQuestion({ examId: questionDetail.exam_id, questionId: questionDetail.question_id });
+                toast({ title: `已安排 ${count} 份答案重新评分` });
+              }} />
+          </DialogContent>
+        </Dialog>
+      ) : null}
       {actionLoading === "run" && !followUpStreaming && (
         <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-background/60 backdrop-blur-[2px]">
           <div className="flex flex-col items-center gap-4 rounded-2xl bg-background px-8 py-10 shadow-2xl border border-border/50">
@@ -2689,6 +2743,7 @@ export function GradingCenterPage() {
                 </div>
                 <div className="min-w-0 overflow-x-auto">
                   <div className="ml-auto flex w-max items-center gap-2">
+                    {questionRegradeButton}
                     <Button
                       variant="ghost"
                       size="sm"
@@ -2708,6 +2763,7 @@ export function GradingCenterPage() {
 
       {compactPanel === "work" && hasVisibleQuestions && !showFollowUpWorkspace ? (
         <footer className="z-20 shrink-0 border-t border-border bg-background px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] xl:hidden" aria-label="移动端阅卷操作">
+          {questionRegradeButton ? <div className="mb-2 flex justify-end">{questionRegradeButton}</div> : null}
           {reportError ? <p role="alert" className="mb-2 rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive">{reportError}</p> : null}
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
             <Button

@@ -36,8 +36,8 @@ import type { IQuestion } from "@/types";
 import { QuestionEditFormContent, type QuestionEditSubmitValues } from "../edit";
 import type { QuestionImportDraft } from "../import-types";
 import {
-  buildAnswerPayload,
   buildImportContentHtml,
+  buildImportDraftAnswer,
   getBlockingImportIssues,
   getDraftTypeFilter,
   getDraftTypeLabel,
@@ -125,12 +125,7 @@ function draftToPreviewQuestion(draft: QuestionImportDraft): IQuestion {
       html: draft.content_html ?? buildImportContentHtml(draft.content_text, draft.images ?? []),
     },
     options: draft.type === "choice" ? draft.options : null,
-    answer: draft.answer_html
-      ? {
-          ...buildAnswerPayload(draft.type, draft.answer_text, draft.content_text),
-          html: draft.answer_html,
-        }
-      : buildAnswerPayload(draft.type, draft.answer_text, draft.content_text),
+    answer: buildImportDraftAnswer(draft),
     analysis: draft.analysis,
     difficulty: Math.min(5, Math.max(1, Math.round(draft.difficulty || 3))),
     score: 10,
@@ -284,14 +279,39 @@ function answerTextFromEditValues(values: QuestionEditSubmitValues): string | nu
   }
 }
 
+// 审核接口按 Markdown 题干重建 HTML，编辑器里的代码需要带围栏存回草稿。
+function editedStemCodeAsMarkdown(html: string): string | undefined {
+  if (!/<code\b/i.test(html)) return undefined;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  for (const code of template.content.querySelectorAll("code")) {
+    const text = code.textContent ?? "";
+    if (!text) continue;
+    const longestRun = [...text.matchAll(/`+/g)].reduce((length, match) => Math.max(length, match[0].length), 0);
+    const pre = code.parentElement;
+    if (pre?.tagName === "PRE") {
+      const marker = "`".repeat(Math.max(3, longestRun + 1));
+      const language = [...code.classList]
+        .find((name) => /^language-[\w+.-]+$/.test(name))?.slice("language-".length) ?? "";
+      pre.replaceWith(`\n${marker}${language}\n${text}\n${marker}\n`);
+    } else {
+      const marker = "`".repeat(longestRun + 1);
+      const span = text.startsWith("`") || text.endsWith("`") ? ` ${text} ` : text;
+      code.replaceWith(`${marker}${span}${marker}`);
+    }
+  }
+  return [...template.content.childNodes].map((node) => node.textContent ?? "").join("\n").trim();
+}
+
 // 把题库编辑表单的提交值转换成草稿补丁；编辑后草稿需重新进入待核对状态。
 function editValuesToDraftPatch(values: QuestionEditSubmitValues): Partial<QuestionImportDraft> {
   const isSubjective = values.type === "short_answer" || values.type === "essay";
   const contentHtml = typeof values.content.html === "string" ? values.content.html : "";
-  const contentText =
+  const plainText =
     typeof values.content.text === "string" && values.content.text
       ? values.content.text
       : htmlToPlainText(contentHtml);
+  const contentText = editedStemCodeAsMarkdown(contentHtml) ?? plainText;
   const answerHtml = typeof values.answer.html === "string" ? values.answer.html : undefined;
   return {
     type: values.type,

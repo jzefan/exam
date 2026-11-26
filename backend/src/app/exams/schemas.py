@@ -2,11 +2,11 @@
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
-from app.questions.schemas import KnowledgePointResponse
+from app.questions.schemas import KnowledgePointResponse, QuestionCreate
 
 
 ExamStatus = Literal["draft", "upcoming", "ongoing", "completed", "closed"]
@@ -123,11 +123,55 @@ class ExamUpdate(BaseModel):
     student_ids: list[uuid.UUID] | None = None
 
 
+class ClassroomBankQuestion(BaseModel):
+    source: Literal["bank"]
+    question_id: uuid.UUID
+    score: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class ClassroomNewQuestion(BaseModel):
+    source: Literal["manual", "ai"]
+    question: QuestionCreate
+
+
+ClassroomQuestion = Annotated[ClassroomBankQuestion | ClassroomNewQuestion, Field(discriminator="source")]
+
+
+class ClassroomCreate(BaseModel):
+    category: ExamCategory = "practice"
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    course_kp_id: uuid.UUID
+    course_semester_id: uuid.UUID | None = None
+    student_ids: set[uuid.UUID] = Field(min_length=1)
+    first_question: ClassroomQuestion
+
+
+class ClassroomPublishQuestion(BaseModel):
+    question: ClassroomQuestion
+
+
+GradingPrompt = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
+
+
+class ClassroomGradingSettings(BaseModel):
+    enabled: bool = False
+    prompt: GradingPrompt = ""
+
+
+class QuestionAIGradeRequest(BaseModel):
+    prompt: GradingPrompt = ""
+
+
+class QuestionAIGradeResponse(BaseModel):
+    queued: int
+
+
 class ExamResponse(BaseModel):
     model_config = {"from_attributes": True}
 
     id: uuid.UUID
     category: ExamCategory = "exam"
+    classroom_mode: bool = False
     title: str
     description: str | None
     start_time: datetime | None
@@ -154,6 +198,7 @@ class ExamResponse(BaseModel):
     started_at: datetime | None = None
     submitted_at: datetime | None = None
     grading_status: str | None = None
+    grading_waiting: bool = False
     objective_score: float | None = None
     subjective_score: float | None = None
     score: float | None = None
@@ -171,6 +216,12 @@ class ExamDetailResponse(ExamResponse):
 
     questions: list[ExamQuestionResponse] = Field(default_factory=list)
     students: list[ExamStudentResponse] = Field(default_factory=list)
+
+
+class ClassroomTeacherState(BaseModel):
+    exam: ExamDetailResponse
+    submissions_by_question: dict[uuid.UUID, int]
+    ai_grading: ClassroomGradingSettings
 
 
 class ExamMockGenerateRequest(BaseModel):

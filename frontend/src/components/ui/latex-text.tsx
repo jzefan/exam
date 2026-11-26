@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { highlightCode } from "@/components/ui/code-block";
 
 /**
  * Renders text with inline ($...$) and block ($$...$$) LaTeX formulas.
@@ -82,15 +83,18 @@ export function decorateQuestionHtml(html: string): string {
 }
 
 /**
- * Render LaTeX formulas within HTML content.
- * Processes text nodes only, so formulas are decoded from HTML entities and tags/attributes stay intact.
+ * Render formulas and language-tagged code in question HTML.
+ * Formula substitution stays outside code and operates on text nodes.
  */
 export function renderLatexInHtml(html: string): string {
   if (typeof html !== "string" || !html) return "";
   const decorated = decorateQuestionHtml(html);
-  if (!new RegExp(LATEX_RE.source).test(decorated)) return decorated;
+  const hasLatex = new RegExp(LATEX_RE.source).test(decorated);
+  const hasPre = /<pre\b/i.test(decorated);
+  if (!hasLatex && !hasPre) return decorated;
 
   if (typeof document === "undefined") {
+    if (!hasLatex) return decorated;
     const matcher = new RegExp(LATEX_RE.source, "g");
     return decorated.replace(/(<[^>]+>)|([^<]+)/g, (_match, tag: string | undefined, text: string | undefined) => {
       if (tag) return tag;
@@ -101,6 +105,19 @@ export function renderLatexInHtml(html: string): string {
 
   const template = document.createElement("template");
   template.innerHTML = decorated;
+  if (hasPre) {
+    for (const code of template.content.querySelectorAll("pre > code")) {
+      const language = [...code.classList].find((name) => name.startsWith("language-"))?.slice("language-".length);
+      code.parentElement?.classList.add("question-code-block");
+      if (!code.classList.contains("hljs")) {
+        if (language && !code.childElementCount) {
+          code.innerHTML = highlightCode(code.textContent ?? "", language, false);
+        }
+        code.classList.add("hljs");
+      }
+    }
+  }
+  if (!hasLatex) return template.innerHTML;
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
   const textNodes: Text[] = [];
   let node = walker.nextNode();

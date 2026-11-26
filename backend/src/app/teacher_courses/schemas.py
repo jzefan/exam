@@ -271,6 +271,7 @@ class TeacherCourseExamKnowledgePoint(BaseModel):
 
 
 class TeacherCourseExam(BaseModel):
+    classroom_mode: bool = False
     id: uuid.UUID
     category: str
     course_kp_id: uuid.UUID | None = None

@@ -11,11 +11,14 @@
  * user returns to a safe page and the next update check runs.
  */
 
-// 正在答题或阅卷的路径：此时绝不自动重载，等离开后再更新。
-const EXAM_PATH = /^\/student\/exam\//;
+const EXAM_PATHS = [
+  /^\/student\/exam\//,
+  /^\/my-exams\/[^/]+\/(?:take|classroom)\/?$/i,
+  /^\/exam-invite\/take\/[^/]+\/?$/i,
+];
 
 function onExamPath(): boolean {
-  return EXAM_PATH.test(window.location.pathname);
+  return EXAM_PATHS.some((path) => path.test(window.location.pathname));
 }
 
 function inCriticalWorkflow(): boolean {

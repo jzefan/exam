@@ -20,6 +20,7 @@ import {
   renderAnswerSummary,
   renderStandardAnswer,
 } from "@/pages/student/utils";
+import { SubmittedAnswer } from "@/pages/student/components/submitted-answer";
 import type { IExamResult, IExamResultQuestion, QuestionType } from "@/types";
 
 const OBJECTIVE_TYPES: QuestionType[] = ["choice", "true_false", "fill_in"];
@@ -477,16 +478,14 @@ export function WholePaperView({
       <>
         <div className="mt-4 rounded-xl border border-border/60 bg-muted/20 p-4">
           <p className="mb-2 text-xs font-semibold text-muted-foreground">学生作答</p>
-          {renderAsCode ? (
-            <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/10 p-3">
-              <div className="mb-2 text-xs capitalize text-muted-foreground">{studentCodeLang ?? (isSql ? "sql" : "code")}</div>
-              <CodeBlock code={studentCode} language={studentCodeLang ?? (isSql ? "sql" : undefined)} />
-            </div>
-          ) : (
-            <p className="text-sm leading-7 text-foreground/85">
-              <LatexText>{renderAnswerSummary(question.answer_content)}</LatexText>
-            </p>
-          )}
+          <SubmittedAnswer answer={question.answer_content} className="text-sm leading-7 text-foreground/85">
+            {renderAsCode ? (
+              <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/10 p-3">
+                <div className="mb-2 text-xs capitalize text-muted-foreground">{studentCodeLang ?? (isSql ? "sql" : "code")}</div>
+                <CodeBlock code={studentCode} language={studentCodeLang ?? (isSql ? "sql" : undefined)} />
+              </div>
+            ) : null}
+          </SubmittedAnswer>
         </div>
 
         {fb.dimensions?.length || fb.strengths?.length || fb.deductions?.length || fb.suggestions?.length ? (

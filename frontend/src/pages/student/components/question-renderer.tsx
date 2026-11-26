@@ -1,4 +1,5 @@
 import type { IExamQuestionForStudent } from "@/types";
+import type { ClassroomAttachments } from "./answer-attachments";
 import { TrueFalseQuestion } from "./true-false-question";
 import { ChoiceQuestion } from "./choice-question";
 import { FillInQuestion } from "./fill-in-question";
@@ -10,6 +11,7 @@ interface Props {
   question: IExamQuestionForStudent;
   answer: Record<string, unknown>;
   onChange: (answer: Record<string, unknown>) => void;
+  classroomAttachments?: ClassroomAttachments;
 }
 
 const COMPONENTS: Record<string, React.ComponentType<Props>> = {
@@ -21,7 +23,7 @@ const COMPONENTS: Record<string, React.ComponentType<Props>> = {
   code: CodeQuestion,
 };
 
-export function QuestionRenderer({ question, answer, onChange }: Props) {
+export function QuestionRenderer({ question, answer, onChange, classroomAttachments }: Props) {
   const Component = COMPONENTS[question.type];
   if (!Component) {
     return (
@@ -34,7 +36,7 @@ export function QuestionRenderer({ question, answer, onChange }: Props) {
   }
   return (
     <div className="contents" data-ai-explain-question-id={question.question_id}>
-      <Component key={question.question_id} question={question} answer={answer} onChange={onChange} />
+      <Component key={question.question_id} question={question} answer={answer} onChange={onChange} classroomAttachments={classroomAttachments} />
     </div>
   );
 }

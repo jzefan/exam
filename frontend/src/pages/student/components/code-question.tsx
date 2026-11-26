@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
-import Editor from "@monaco-editor/react";
+import ExamCodeEditor from "./exam-code-editor";
 import axios from "axios";
 import { useParams } from "react-router-dom";
 import { cn } from "@/lib/utils";
@@ -73,7 +73,7 @@ const LANGUAGE_TAB_SIZE: Record<CodeLanguage, number> = {
   go: 4,
 };
 
-type MonacoNamespace = Parameters<NonNullable<ComponentProps<typeof Editor>["beforeMount"]>>[0];
+type MonacoNamespace = Parameters<NonNullable<ComponentProps<typeof ExamCodeEditor>["beforeMount"]>>[0];
 type MonacoWordAtPosition = {
   startColumn: number;
   endColumn: number;
@@ -1087,7 +1087,7 @@ export function CodeQuestion({ question, answer, onChange }: Props) {
                   data-testid="mobile-code-editor"
                   className="h-[58vh] min-h-[360px] bg-[#f7f9fc] landscape:h-[42vh] landscape:min-h-[220px]"
                 >
-                  <Editor
+                  <ExamCodeEditor
                     height="100%"
                     language={MONACO_LANGUAGE_MAP[language]}
                     path={getMonacoModelPath(question.question_id, language)}
@@ -1098,7 +1098,7 @@ export function CodeQuestion({ question, answer, onChange }: Props) {
                       setEditorInstance(editor as unknown as CodeQuestionLspEditor);
                       setMonacoInstance(monaco as unknown as CodeQuestionLspMonaco);
                     }}
-                    onChange={(value) => handleCodeChange(value ?? "")}
+                    onChange={handleCodeChange}
                     options={{
                       minimap: { enabled: false },
                       fontSize: 14,
@@ -1601,7 +1601,7 @@ export function CodeQuestion({ question, answer, onChange }: Props) {
                 </div>
               </div>
               <div className="min-h-0 flex-1 overflow-visible bg-[#f7f9fc]">
-                <Editor
+                <ExamCodeEditor
                   height="100%"
                   language={MONACO_LANGUAGE_MAP[language]}
                   path={getMonacoModelPath(question.question_id, language)}
@@ -1612,7 +1612,7 @@ export function CodeQuestion({ question, answer, onChange }: Props) {
                     setEditorInstance(editor as unknown as CodeQuestionLspEditor);
                     setMonacoInstance(monaco as unknown as CodeQuestionLspMonaco);
                   }}
-                  onChange={(value) => handleCodeChange(value ?? "")}
+                  onChange={handleCodeChange}
                   options={{
                     minimap: { enabled: false },
                     fontSize: 14,

@@ -146,6 +146,15 @@ def resolve_effective_exam_id(
     return last_exam_id
 
 
+def classroom_wrong_answer_is_visible():
+    return ~select(Exam.id).where(
+        Exam.id == StudentQuestionProgress.last_exam_id,
+        Exam.classroom_mode.is_(True),
+        Exam.status == "ongoing",
+        Exam.deleted_at.is_(None),
+    ).exists()
+
+
 async def load_student_wrong_answers(
     db: AsyncSession,
     *,
@@ -161,6 +170,7 @@ async def load_student_wrong_answers(
             StudentQuestionProgress.wrong_count > 0,
             StudentQuestionProgress.mastered.is_(mastered),
             Question.deleted_at.is_(None),
+            classroom_wrong_answer_is_visible(),
         )
     )
     if mastered:

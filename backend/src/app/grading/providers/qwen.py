@@ -86,3 +86,21 @@ class QwenProvider(BaseGradingProvider):
                 model_name=self.model_name,
             ),
         )
+
+
+class QwenVisionGradingProvider(QwenProvider):
+    def __init__(
+        self, *, base_url: str, model_name: str, api_key: str, images: list[str],
+    ) -> None:
+        super().__init__(provider_key="qwen-vision", base_url=base_url, model_name=model_name, api_key=api_key)
+        self.images = images
+
+    def build_payload(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        payload = super().build_payload(system_prompt, user_prompt)
+        payload.pop("response_format")
+        payload["max_tokens"] = 8192
+        payload["messages"][1]["content"] = [
+            {"type": "text", "text": user_prompt},
+            *({"type": "image_url", "image_url": {"url": url}} for url in self.images),
+        ]
+        return payload

@@ -38,4 +38,16 @@ describe("decorateQuestionHtml · 题目表格统一标记", () => {
     expect(rendered).toContain("question-table");
     expect(rendered).toContain("N1");
   });
+
+  it("highlights language-tagged code and only renders LaTeX outside the code block", () => {
+    const html = '<p>公式 $x^2$</p><pre><code class="language-python">if x &lt; 2:\n    print("$x$")</code></pre>';
+    const root = new DOMParser().parseFromString(renderLatexInHtml(html), "text/html");
+    const block = root.querySelector("pre.question-code-block > code");
+
+    expect(block?.querySelector(".hljs-keyword")?.textContent).toBe("if");
+    expect(block?.querySelector(".hljs-string")?.textContent).toBe('"$x$"');
+    expect(block?.textContent).toBe('if x < 2:\n    print("$x$")');
+    expect(root.querySelector("p .katex")).toBeTruthy();
+    expect(block?.querySelector(".katex")).toBeNull();
+  });
 });

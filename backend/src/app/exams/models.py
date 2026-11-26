@@ -80,6 +80,7 @@ class ExamQuestion(Base, TimestampMixin):
     )
     order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     score_override: Mapped[float | None] = mapped_column(Float, nullable=True)
+    grading_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_exam_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("exams.id", ondelete="SET NULL"), nullable=True)
     source_question_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True)
 
@@ -246,6 +247,9 @@ class Exam(OwnerMixin, BaseModel):
     __tablename__ = "exams"
 
     category: Mapped[str] = mapped_column(String(20), nullable=False, default="exam")
+    classroom_mode: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    classroom_ai_grading_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    classroom_grading_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

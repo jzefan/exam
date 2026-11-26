@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
 
 import { JobModelGraphWorkspace } from "./index"
-import type { JobModelGraphOverview } from "./types"
+import type { JobAnalysis, JobModelGraphOverview, SkillDetail } from "./types"
 
 // React Flow needs a sized container + ResizeObserver that jsdom lacks, so we
 // mock it: nodes render as buttons exposing their label and forwarding clicks.
@@ -170,6 +170,83 @@ describe("JobModelGraphWorkspace", () => {
     const detail = screen.getByRole("heading", { name: "课程详情" }).closest("aside")
     expect(detail).not.toBeNull()
     expect(within(detail as HTMLElement).getByText("软件技术", { exact: false })).toBeInTheDocument()
+  })
+
+  it("shows course-only mappings and knowledge-point question evidence from a skill node", async () => {
+    const skillDetail: SkillDetail = {
+      description: "设计和调试微服务",
+      skill_knowledge_points: [{ id: "skill-point", name: "服务故障隔离" }],
+      can_edit_mappings: false,
+      can_read_questions: true,
+      courses: [
+        { id: "course-1", name: "Java 微服务", mapping_status: "confirmed", knowledge_points: [] },
+        {
+          id: "course-2",
+          name: "分布式系统",
+          mapping_status: null,
+          knowledge_points: [{
+            id: "course-point",
+            name: "熔断与恢复",
+            parent_name: "服务治理",
+            links: [{
+              skill_knowledge_point_id: "skill-point",
+              skill_knowledge_point_name: "服务故障隔离",
+              status: "confirmed",
+            }],
+            question_count: 2,
+            questions: [{ id: "question-1", title: "何时触发熔断？" }],
+            assessments: [],
+          }],
+        },
+      ],
+    }
+    fetchMock
+      .mockResolvedValueOnce(mockJsonResponse(overview))
+      .mockResolvedValueOnce(mockJsonResponse(skillDetail))
+
+    render(<MemoryRouter><JobModelGraphWorkspace /></MemoryRouter>)
+    const canvas = await screen.findByTestId("rf-canvas")
+    await userEvent.click(await within(canvas).findByRole("button", { name: "服务端架构" }))
+
+    expect(await screen.findByText("仅关联课程")).toBeInTheDocument()
+    expect(screen.getByText("待关联具体课程知识点")).toBeInTheDocument()
+    expect(screen.getByText("熔断与恢复")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "何时触发熔断？" })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "打开知识点题库" })).toHaveAttribute(
+      "href", "/questions?knowledge_point_id=course-point",
+    )
+    expect(screen.queryByRole("button", { name: "补录映射" })).not.toBeInTheDocument()
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/job-models/graph/skills/skill-1",
+      expect.objectContaining({ headers: { Authorization: "Bearer token-1" } }),
+    )
+    await userEvent.click(screen.getByRole("button", { name: "返回岗位详情" }))
+    expect(screen.getByRole("heading", { name: "岗位详情" })).toBeInTheDocument()
+  })
+
+  it("keeps coverage and reviewed results separate and opens the selected skill", async () => {
+    const metrics = {
+      course: { total_points: 2, mapped_points: 1, course_count: 1, course_only_count: 0 },
+      assessment: { assessed_points: 1, question_count: 2, exam_count: 0, practice_count: 1 },
+      performance: { score_rate: 0, student_count: 2, answer_count: 4, question_count: 2 },
+    }
+    const analysis: JobAnalysis = {
+      ...metrics,
+      skills: [{ ...metrics, skill_id: "skill-1", skill_name: "服务端架构", dimension_name: "工程能力" }],
+    }
+    fetchMock
+      .mockResolvedValueOnce(mockJsonResponse(overview))
+      .mockResolvedValueOnce(mockJsonResponse(analysis))
+      .mockResolvedValueOnce(mockJsonResponse({ description: "架构设计", courses: [], skill_knowledge_points: [], can_edit_mappings: false, can_read_questions: true }))
+
+    render(<MemoryRouter><JobModelGraphWorkspace /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole("button", { name: "岗位分析" }))
+    const row = await screen.findByRole("row", { name: /服务端架构/ })
+    expect(within(row).getByText("2 道题 · 0 场考试 · 1 项练习")).toBeInTheDocument()
+    expect(within(row).getByText("0.0%")).toBeInTheDocument()
+    expect(within(row).getByText("2 人 · 2 道题 · 4 次作答")).toBeInTheDocument()
+    await userEvent.click(within(row).getByRole("button", { name: "服务端架构" }))
+    expect(await screen.findByText("架构设计")).toBeInTheDocument()
   })
 
   it("saves layout using the overview layout scope", async () => {

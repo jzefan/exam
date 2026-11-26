@@ -117,6 +117,7 @@ export type PaperSourceType = "manual" | "import" | "ai_generated";
 export interface IExam {
   id: string;
   category: ExamCategory;
+  classroom_mode?: boolean;
   title: string;
   description: string | null;
   start_time: string | null;
@@ -195,57 +196,10 @@ export interface IPaperDetail extends IPaper {
   knowledge_suggestions?: IPaperQuestionKnowledgeSuggestion[];
 }
 
-export interface IPaperImportImageInput {
-  image_id: string;
-  url: string;
-  order: number;
-  page?: number;
-  alt?: string | null;
-}
-
-export interface IPaperImportDraft {
-  draft_id: string;
-  raw_text: string;
-  title: string;
-  type: QuestionType;
-  content_text: string;
-  options: Record<string, string> | null;
-  answer_text: string | null;
-  analysis: string | null;
-  difficulty: number;
-  segment_source: string;
-  type_confidence: "high" | "medium" | "low";
-  boundary_confidence: "high" | "medium" | "low";
-  issues: string[];
-  images: IPaperImportImageInput[];
-  comparison_flags: string[];
-  review_status: "pending" | "approved" | "skipped";
-  review_required: boolean;
-}
-
-export interface IPaperImportSummary {
-  total: number;
-  duplicates_removed: number;
-  high_confidence: number;
-  medium_confidence: number;
-  low_confidence: number;
-  issue_count: number;
-  pending_review: number;
-  approved: number;
-  skipped: number;
-}
-
-export interface IPaperImportRecognizeResponse {
-  session_id: string;
-  mode: "template" | "smart";
-  summary: IPaperImportSummary;
-  drafts: IPaperImportDraft[];
-}
-
 export interface IPaperImportSession {
   id: string;
   file_name: string;
-  source_format: "pdf" | "docx" | "md";
+  source_format: "pdf" | "docx" | "md" | "json";
   root_knowledge_point_id: string | null;
   error_detail: string | null;
   preview_payload: Record<string, unknown>;
@@ -373,6 +327,7 @@ export interface IExamResultQuestionFeedbackDimension {
 }
 
 export interface IExamResultQuestionFeedback {
+  teacher_comment?: string | null;
   dimensions?: IExamResultQuestionFeedbackDimension[];
   strengths?: string[];
   deductions?: string[];
@@ -408,12 +363,14 @@ export interface IExamResultQuestion {
   appeal_reason: string | null;
   appeal_reply: string | null;
   grading_pending?: boolean;
+  grading_waiting?: boolean;
   grading_failed?: boolean;
   needs_human_review?: boolean;
 }
 
 export interface IExamResult {
   exam_id: string;
+  classroom_mode?: boolean;
   title: string;
   submitted_at: string | null;
   total_score: number;

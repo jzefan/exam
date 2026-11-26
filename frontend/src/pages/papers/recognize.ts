@@ -1,4 +1,4 @@
-// Shared paper-recognition pipeline used by the 导入试卷 page and by 种子题 import.
+// Shared document recognition for paper, question and seed imports.
 //
 // Standard exam papers (with covers, headers, answer cards, score grids) are
 // recognized via the /papers/import endpoints, which are tuned to skip那些非题目
@@ -6,18 +6,18 @@
 // 让后端按题型章节与题号边界稳定切题；视觉识别必须显式启用，避免题目数量漂移。
 
 import type {
+  QuestionImportDocumentRecognizeResponse,
   QuestionImportImageInput,
   QuestionImportTableInput,
 } from "@/pages/questions/import-types";
 import { extractQuestionImportPayload } from "@/pages/questions/import-utils";
-import type { IPaperImportRecognizeResponse } from "@/types";
 
 import { paperApiRequest } from "./api";
 
 export type ImportDocumentPayload = {
   fileName: string;
   rawText: string;
-  sourceFormat: "pdf" | "docx" | "md";
+  sourceFormat: "pdf" | "docx" | "md" | "json";
   images: QuestionImportImageInput[];
   tables?: QuestionImportTableInput[];
   originalFile?: File;
@@ -26,6 +26,14 @@ export type ImportDocumentPayload = {
 export type RecognizePaperPayloadOptions = {
   rootKnowledgePointId?: string | null;
   allowPdfImageFallback?: boolean;
+  answerFile?: File | null;
+  createSession?: boolean;
+};
+
+export type DocumentImportRecognizeResponse = QuestionImportDocumentRecognizeResponse & {
+  session_id: string | null;
+  title?: string | null;
+  description?: string | null;
 };
 
 export const PAPER_IMPORT_MAX_FILE_SIZE_BYTES = 40 * 1024 * 1024;
@@ -40,25 +48,11 @@ export async function extractPaperImportPayload(
 ): Promise<ImportDocumentPayload> {
   const extension = file.name.split(".").pop()?.toLowerCase();
 
-  if (extension === "pdf") {
+  if (extension === "pdf" || extension === "docx" || extension === "json") {
     return {
       fileName: file.name,
-      rawText: file.name,
-      sourceFormat: "pdf",
-      images: [],
-      tables: [],
-      originalFile: file,
-    };
-  }
-
-  if (extension === "docx") {
-    // Word 原件直接交给后端 python-docx 解析（与题库导入一致）。客户端 mammoth
-    // 只在后端文件识别失败时按需加载，避免试卷导入强依赖一个仅在交互时才会
-    // 拉取的动态 chunk。
-    return {
-      fileName: file.name,
-      rawText: "",
-      sourceFormat: "docx",
+      rawText: extension === "pdf" ? file.name : "",
+      sourceFormat: extension,
       images: [],
       tables: [],
       originalFile: file,
@@ -66,9 +60,9 @@ export async function extractPaperImportPayload(
   }
 
   const payload = await extractQuestionImportPayload(file);
-  if (payload.sourceFormat === "json" || payload.sourceFormat === "zip") {
+  if (payload.sourceFormat === "zip") {
     throw new Error(
-      "试卷导入暂不支持 JSON 或 ZIP 文件，请上传 PDF、Word(docx) 或 Markdown 文件。",
+      "试卷导入暂不支持 ZIP 文件，请上传 PDF、Word（docx）、Markdown 或 JSON 文件。",
     );
   }
   return {
@@ -132,23 +126,31 @@ async function extractPdfImagePayload(file: File): Promise<ImportDocumentPayload
 export async function recognizePaperPayload(
   payload: ImportDocumentPayload,
   options: RecognizePaperPayloadOptions = {},
-): Promise<IPaperImportRecognizeResponse> {
-  if ((payload.sourceFormat === "docx" || payload.sourceFormat === "pdf") && payload.originalFile) {
+): Promise<DocumentImportRecognizeResponse> {
+  if (options.answerFile && !payload.originalFile) {
+    throw new Error("请同时选择试卷原件和答案文件。");
+  }
+  if ((payload.sourceFormat !== "md" || options.answerFile) && payload.originalFile) {
     const formData = new FormData();
     formData.append("file", payload.originalFile);
-    formData.append(
-      "prompt",
-      "请直接识别试卷中的真实题目。保留题干、选项、答案和解析，不要把封面、题型标题、题号表、答题卡或得分栏当成题目。",
-    );
+    if (options.answerFile) {
+      formData.append("answer_file", options.answerFile);
+    }
+    if (payload.sourceFormat !== "json") {
+      formData.append("prompt", RECOGNITION_PROMPT);
+    }
     if (options.rootKnowledgePointId) {
       formData.append("root_knowledge_point_id", options.rootKnowledgePointId);
     }
     try {
-      return await paperApiRequest<IPaperImportRecognizeResponse>(
-        "/papers/import/recognize-file",
+      return await paperApiRequest<DocumentImportRecognizeResponse>(
+        importRecognitionPath("recognize-file", options),
         { method: "POST", body: formData },
       );
     } catch (error) {
+      if (options.answerFile) {
+        throw error;
+      }
       if (payload.sourceFormat === "docx" && payload.originalFile) {
         // 后端 Word 识别失败时，回退到客户端解析后再走文本识别。
         try {
@@ -178,9 +180,9 @@ export async function recognizePaperPayload(
 function recognizePaperPayloadAsJson(
   payload: ImportDocumentPayload,
   options: RecognizePaperPayloadOptions = {},
-): Promise<IPaperImportRecognizeResponse> {
-  return paperApiRequest<IPaperImportRecognizeResponse>(
-    "/papers/import/recognize",
+): Promise<DocumentImportRecognizeResponse> {
+  return paperApiRequest<DocumentImportRecognizeResponse>(
+    importRecognitionPath("recognize", options),
     {
       method: "POST",
       body: JSON.stringify({
@@ -194,4 +196,8 @@ function recognizePaperPayloadAsJson(
       }),
     },
   );
+}
+
+function importRecognitionPath(endpoint: "recognize" | "recognize-file", options: RecognizePaperPayloadOptions) {
+  return `/papers/import/${endpoint}${options.createSession === false ? "?create_session=false" : ""}`;
 }

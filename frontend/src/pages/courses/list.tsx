@@ -1,6 +1,6 @@
 import { useGetIdentity } from "@refinedev/core";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   ClipboardList,
@@ -10,6 +10,7 @@ import {
   ListChecks,
   LoaderCircle,
   Lock,
+  Network,
   Plus,
   Search,
   Share2,
@@ -423,6 +424,12 @@ export function CourseListPage() {
                 className="h-9 pl-9 text-sm"
               />
             </div>
+            <Button variant="outline" asChild>
+              <Link to="/courses/job-graph">
+                <Network data-icon="inline-start" />
+                岗位-课程图谱
+              </Link>
+            </Button>
             <Button
               className="h-9 w-fit shrink-0 px-4 font-medium"
               onClick={() => setCreateOpen(true)}

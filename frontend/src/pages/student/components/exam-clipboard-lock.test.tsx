@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 
-import { render, screen } from "@/test/test-utils";
+import { fireEvent, render, screen, waitFor } from "@/test/test-utils";
+import { RichTextEditor } from "@/components/ui/rich-text-editor";
 
 import { ExamClipboardLock } from "./exam-clipboard-lock";
 import { FillInQuestion } from "./fill-in-question";
@@ -23,6 +24,37 @@ function dispatchCancelable(target: HTMLElement, type: string, init: KeyboardEve
 }
 
 describe("ExamClipboardLock", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("uploads a pasted image to the stored answer HTML and still blocks text paste", async () => {
+    const onChange = vi.fn();
+    const upload = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ url: "/api/uploads/files/answer.png" }),
+    });
+    vi.stubGlobal("fetch", upload);
+    const { container } = render(<ExamClipboardLock allowImagePaste>
+      <RichTextEditor value="" onChange={onChange} />
+    </ExamClipboardLock>);
+    const editor = container.querySelector<HTMLElement>(".tiptap")!;
+    expect(dispatchCancelable(editor, "keydown", { key: "v", metaKey: true }).defaultPrevented).toBe(false);
+    expect(fireEvent.paste(editor, {
+      clipboardData: { items: [{ kind: "string", type: "text/plain" }], getData: () => "粘贴文本" },
+    })).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+
+    const image = new File(["image"], "answer.png", { type: "image/png" });
+    fireEvent.paste(editor, {
+      clipboardData: {
+        items: [{ kind: "file", type: image.type, getAsFile: () => image }],
+        getData: () => "",
+      },
+    });
+
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.stringContaining('src="/api/uploads/files/answer.png"')));
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
   it("blocks copy, paste, and clipboard shortcuts while typing still works", async () => {
     const user = userEvent.setup();
     render(<AnswerField />);

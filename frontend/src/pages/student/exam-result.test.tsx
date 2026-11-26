@@ -49,6 +49,39 @@ describe("ExamResultPage", () => {
     </MemoryRouter>
   );
 
+  it("shows pasted images when a submitted answer is reopened", async () => {
+    getMock.mockResolvedValue({ data: {
+      exam_id: "image-exam",
+      title: "图片作答练习",
+      total_score: 5,
+      score: 5,
+      can_view: true,
+      show_score: true,
+      questions: [{
+        question_id: "image-question",
+        order: 0,
+        type: "short_answer",
+        title: "上传推导过程",
+        content: { text: "上传推导过程" },
+        total_score: 5,
+        score_awarded: 5,
+        is_correct: true,
+        answer_content: {
+          html: '<p><img src="/api/uploads/files/answer.png" alt="手写推导" onerror="alert(1)"></p>',
+        },
+        standard_answer: {},
+        feedback: {},
+      }],
+    } });
+
+    render(renderResultPage("/my-exams/image-exam/result"));
+
+    const image = await screen.findByRole("img", { name: "手写推导" });
+    expect(image).toHaveAttribute("src", "/api/uploads/files/answer.png");
+    expect(image).not.toHaveAttribute("onerror");
+    expect(screen.queryByText("未作答")).not.toBeInTheDocument();
+  });
+
   it("shows question navigation and uses feedback wording instead of appeal status", async () => {
     const user = userEvent.setup();
     getMock.mockResolvedValue({

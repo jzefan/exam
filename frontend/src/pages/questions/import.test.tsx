@@ -75,6 +75,14 @@ function renderImportPage() {
   );
 }
 
+function submitDocument(file: File, answer?: File) {
+  fireEvent.change(screen.getByLabelText("试卷或题目文件"), { target: { files: [file] } });
+  if (answer) {
+    fireEvent.change(screen.getByLabelText("参考答案或评分标准（可选）"), { target: { files: [answer] } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "开始识别" }));
+}
+
 const baseDraft: QuestionImportDraft = {
   draft_id: "draft-1",
   raw_text: "1. 单选题 示例",
@@ -517,9 +525,7 @@ describe("QuestionImportPage", () => {
     const source = JSON.stringify({
       questions: [{ type: "choice", content: "首都是哪里？", options: { A: "北京", B: "上海" }, answer: { correct: "A" } }],
     });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [new File([source], "questions.json", { type: "application/json" })] },
-    });
+    submitDocument(new File([source], "questions.json", { type: "application/json" }));
 
     expect(await screen.findByText("JSON 规则解析")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "导入 1 道题目" })).toBeInTheDocument();
@@ -529,7 +535,8 @@ describe("QuestionImportPage", () => {
   it("keeps the upload screen focused on file selection", () => {
     renderImportPage();
 
-    expect(screen.getByRole("button", { name: "选择本地文件" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始识别" })).toBeDisabled();
+    expect(screen.getByLabelText("参考答案或评分标准（可选）")).toBeEnabled();
     expect(screen.queryByRole("button", { name: "快速识别" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "AI 一键分析整个文件" })).not.toBeInTheDocument();
   });
@@ -555,9 +562,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     expect(await screen.findByText("核对导入内容")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "导入 1 道题目" })).toBeInTheDocument();
@@ -619,9 +624,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     expect(await screen.findByText("核对导入内容")).toBeInTheDocument();
     const singleFilter = screen.getByRole("button", { name: "单选题 1" });
@@ -649,12 +652,10 @@ describe("QuestionImportPage", () => {
     });
     Object.defineProperty(file, "size", { value: 41 * 1024 * 1024 });
 
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     expect(await screen.findByText(/文件过大/)).toBeInTheDocument();
-    expect(screen.getByText(/40 MB 以内的文件/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("「huge.docx」超过 40 MB");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -700,9 +701,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
     await screen.findByText("核对导入内容");
 
     await user.click(screen.getByRole("button", { name: /完善答案与知识点/ }));
@@ -759,9 +758,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["scan"], "paper.pdf", { type: "application/pdf" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     expect(await screen.findByText("核对导入内容")).toBeInTheDocument();
     expect(screen.getByText("识别知识点：")).toBeInTheDocument();
@@ -815,9 +812,7 @@ describe("QuestionImportPage", () => {
     );
 
     const file = new File(["scan"], "paper.pdf", { type: "application/pdf" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
     await screen.findByText("核对导入内容");
 
     await user.click(screen.getByRole("button", { name: /完善答案与知识点/ }));
@@ -876,9 +871,7 @@ describe("QuestionImportPage", () => {
 
     const user = userEvent.setup();
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
     await screen.findByText("核对导入内容");
 
     await user.click(screen.getByRole("button", { name: /完善答案与知识点/ }));
@@ -933,9 +926,7 @@ describe("QuestionImportPage", () => {
     );
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
     await screen.findByText("核对导入内容");
 
     await user.click(screen.getByRole("button", { name: /完善答案与知识点/ }));
@@ -985,9 +976,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
     await screen.findByText("核对导入内容");
 
     await user.click(screen.getByRole("button", { name: /完善答案与知识点/ }));
@@ -1035,9 +1024,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
     await screen.findByText("核对导入内容");
 
     await user.click(screen.getByRole("button", { name: /完善答案与知识点/ }));
@@ -1062,7 +1049,7 @@ describe("QuestionImportPage", () => {
     ]);
   });
 
-  it("re-recognizes the imported document with AI from the review header", async () => {
+  it("re-recognizes both original files through the same endpoint", async () => {
     fetchMock
       .mockResolvedValueOnce(
         mockJsonResponse({
@@ -1106,23 +1093,22 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    const answerFile = new File(["B"], "answers.md", { type: "text/markdown" });
+    submitDocument(file, answerFile);
 
     await screen.findByText("核对导入内容");
-    fireEvent.click(screen.getByRole("button", { name: "AI重新识别" }));
+    fireEvent.click(screen.getByRole("button", { name: /^重新识别$/ }));
 
     expect(await screen.findByText("AI正在重新识别")).toBeInTheDocument();
     await screen.findByText("AI重新识别后的题目");
     expect(screen.getByText("AI重新识别完成")).toBeInTheDocument();
     expect(screen.getByText("已重新识别 1 道题目，列表已更新。")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      "/api/questions/import/document-recognize",
-      expect.objectContaining({
-        body: expect.stringContaining('"analysis_mode":"ai_full"'),
-      }),
-    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, request] of fetchMock.mock.calls) {
+      expect(url).toBe("/api/papers/import/recognize-file?create_session=false");
+      expect((request.body.get("file") as File).name).toBe(file.name);
+      expect((request.body.get("answer_file") as File).name).toBe(answerFile.name);
+    }
   });
 
   it("shows a docx quality warning when the backend recommends extra review", async () => {
@@ -1161,13 +1147,11 @@ describe("QuestionImportPage", () => {
     const file = new File(["docx-body"], "questions.docx", {
       type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     expect(await screen.findByText(/当前 Word 文档可能使用了自动编号/)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/questions/import/docx-recognize",
+      "/api/papers/import/recognize-file?create_session=false",
       expect.objectContaining({
         body: expect.any(FormData),
       }),
@@ -1209,9 +1193,7 @@ describe("QuestionImportPage", () => {
     const file = new File(["docx-body"], "questions.docx", {
       type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     expect(await screen.findByText(/当前 Word 文档可能使用了自动编号/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /页面视觉识别/ })).toBeInTheDocument();
@@ -1247,9 +1229,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "导入 2 道题目" }));
@@ -1300,9 +1280,7 @@ describe("QuestionImportPage", () => {
     );
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "导入 1 道题目" }));
@@ -1360,9 +1338,7 @@ describe("QuestionImportPage", () => {
     );
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "导入 1 道题目" }));
@@ -1404,9 +1380,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "导入 2 道题目" }));
@@ -1449,9 +1423,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "导入 3 道题目" }));
@@ -1487,9 +1459,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "导入 1 道题目" }));
@@ -1538,9 +1508,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
 
@@ -1571,9 +1539,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
 
@@ -1604,9 +1570,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "编辑" }));
@@ -1641,9 +1605,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     await screen.findByText("核对导入内容");
     fireEvent.click(screen.getByRole("button", { name: "导入 1 道题目" }));
@@ -1676,9 +1638,7 @@ describe("QuestionImportPage", () => {
     renderImportPage();
 
     const file = new File(["1. 单选题 示例"], "questions.md", { type: "text/markdown" });
-    fireEvent.change(screen.getByTestId("question-import-file-input"), {
-      target: { files: [file] },
-    });
+    submitDocument(file);
 
     expect(await screen.findByText("核对导入内容")).toBeInTheDocument();
 

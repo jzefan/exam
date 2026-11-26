@@ -1,4 +1,4 @@
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
@@ -8,7 +8,6 @@ import {
   LoaderCircle,
   RefreshCw,
   Sparkles,
-  Upload,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -45,7 +44,7 @@ import {
   KnowledgePointSelector,
   type SelectedKnowledgePoint,
 } from "@/components/questions/knowledge-point-selector";
-import { ImportReviewWorkspace } from "@/pages/questions/components/import-review-workspace";
+import { DocumentImportWorkspace, type ImportFiles } from "@/pages/questions/components/document-import-workspace";
 import type {
   EnhanceDraftInput,
   EnhanceDraftMode,
@@ -69,7 +68,6 @@ import { paperApiRequest } from "./api";
 import {
   extractPaperImportPayload,
   type ImportDocumentPayload,
-  PAPER_IMPORT_MAX_FILE_SIZE_BYTES as MAX_FILE_SIZE_BYTES,
   recognizePaperPayload,
 } from "./recognize";
 
@@ -98,12 +96,13 @@ export function PaperImportPage() {
     rootKnowledgePointName?: string;
   };
   const { toast } = useToast();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [drafts, setDrafts] = useState<QuestionImportDraft[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [sourcePayload, setSourcePayload] =
-    useState<ImportDocumentPayload | null>(null);
+  const [source, setSource] =
+    useState<{ payload: ImportDocumentPayload; answerFile: File | null } | null>(null);
+  const sourcePayload = source?.payload;
+  const answerFile = source?.answerFile;
   const [paperTitle, setPaperTitle] = useState("");
   const [paperDescription, setPaperDescription] = useState("");
   const presetRootKnowledgePoints: SelectedKnowledgePoint[] =
@@ -229,14 +228,20 @@ export function PaperImportPage() {
     );
   };
 
-  const recognizePayload = async (payload: ImportDocumentPayload) => {
+  const recognizePayload = async (
+    payload: ImportDocumentPayload,
+    answers: File | null,
+    rootId: string | null = rootKnowledgePointId,
+  ) => {
     const recognized = await recognizePaperPayload(payload, {
-      rootKnowledgePointId,
+      rootKnowledgePointId: rootId,
+      answerFile: answers,
     });
-    const nextDrafts = recognized.drafts as unknown as QuestionImportDraft[];
+    if (!recognized.session_id) throw new Error("未能创建试卷导入会话，请重新识别。");
+    const nextDrafts = recognized.drafts;
     setSessionId(recognized.session_id);
     setDrafts(nextDrafts);
-    setSourcePayload(payload);
+    setSource({ payload, answerFile: answers });
     if (nextDrafts.length === 0) {
       setParseError(
         "未识别到题目。请确认上传的是含题干的试卷，而不是答题卡/封面/答案卡；若是 .doc 旧格式，请先另存为 .docx 再导入。",
@@ -244,29 +249,19 @@ export function PaperImportPage() {
     } else {
       setParseError(null);
     }
-    if (!paperTitle.trim()) {
-      const titleFromFile = payload.fileName.replace(/\.[^.]+$/, "");
-      setPaperTitle(titleFromFile || "导入试卷");
-    }
+    return recognized;
   };
 
-  const processImportFile = async (file: File | null | undefined) => {
-    if (!file) return;
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      setParseError(
-        `文件过大（${(file.size / 1024 / 1024).toFixed(1)} MB），请上传 ${Math.round(MAX_FILE_SIZE_BYTES / 1024 / 1024)} MB 以内的文件。`,
-      );
-      return;
-    }
+  const processImportFile = async ({ file, answerFile }: ImportFiles) => {
     setLoading(true);
     setParseError(null);
     try {
       const payload = await extractPaperImportPayload(file);
-      const titleFromFile = file.name.replace(/\.[^.]+$/, "");
-      setPaperTitle(titleFromFile || "导入试卷");
-      setPaperDescription("");
       setSelectedRootKnowledgePoints(presetRootKnowledgePoints);
-      await recognizePayload(payload);
+      const recognized = await recognizePayload(payload, answerFile, navState.rootKnowledgePointId ?? null);
+      const titleFromFile = file.name.replace(/\.[^.]+$/, "");
+      setPaperTitle(recognized.title ?? (titleFromFile || "导入试卷"));
+      setPaperDescription(recognized.description ?? "");
     } catch (error) {
       setParseError(error instanceof Error ? error.message : "导入识别失败");
       setDrafts([]);
@@ -276,19 +271,14 @@ export function PaperImportPage() {
     }
   };
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    await processImportFile(event.target.files?.[0]);
-    event.target.value = "";
-  };
-
   const handleReRecognize = async () => {
-    if (!sourcePayload) return;
+    if (!source) return;
     setLoading(true);
     try {
-      await recognizePayload(sourcePayload);
+      const recognized = await recognizePayload(source.payload, source.answerFile);
       toast({
         title: "识别完成",
-        description: `已重新识别 ${summary.total} 道题目`,
+        description: `已重新识别 ${recognized.summary.total} 道题目`,
       });
     } catch (error) {
       setParseError(error instanceof Error ? error.message : "重新识别失败");
@@ -550,6 +540,7 @@ export function PaperImportPage() {
                 if (showReviewer) {
                   setDrafts([]);
                   setSessionId(null);
+                  setSource(null);
                   setParseError(null);
                   return;
                 }
@@ -575,7 +566,7 @@ export function PaperImportPage() {
               </div>
               <p className="max-w-[360px] truncate text-xs leading-snug text-muted-foreground">
                 {showReviewer
-                  ? `正在处理: ${sourceFileName}`
+                  ? [sourceFileName, answerFile?.name].filter(Boolean).join(" · ")
                   : "上传历史试卷并校对后入库"}
               </p>
             </div>
@@ -791,49 +782,15 @@ export function PaperImportPage() {
         </div>
       )}
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {!showReviewer ? (
-          <div className="flex flex-1 items-center justify-center p-8 bg-[radial-gradient(#e2e8f0_1px,transparent_1px)] [background-size:24px_24px]">
-            <div className="w-full max-w-2xl rounded-[40px] border-2 border-dashed border-slate-100 bg-white px-8 py-14 text-center shadow-2xl shadow-slate-200/40">
-              <input
-                ref={fileInputRef}
-                className="hidden"
-                accept=".pdf,.docx,.md,.markdown"
-                onChange={(event) => void handleFileChange(event)}
-                type="file"
-              />
-              <div className="mx-auto mb-5 flex h-20 w-20 items-center justify-center rounded-[28px] bg-slate-50 text-slate-400">
-                <Upload className="h-10 w-10" />
-              </div>
-              <p className="mb-2 text-base font-bold tracking-tight text-slate-900 uppercase">
-                开始导入试卷
-              </p>
-              <p className="mb-6 text-sm leading-snug text-muted-foreground">
-                支持 PDF、Word（docx格式）、Markdown，单文件不超过{" "}
-                {Math.round(MAX_FILE_SIZE_BYTES / 1024 / 1024)}MB
-                <br />
-                符合「题型/题干/答案/解析/难度」标准模板的文档将直接按规则极速解析。
-              </p>
-              <Button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={loading}
-                className="h-11 rounded-xl px-6 text-sm font-semibold shadow-sm shadow-primary/20"
-              >
-                {loading ? (
-                  <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
-                ) : null}
-                选择文件并识别
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <ImportReviewWorkspace
-            drafts={drafts}
-            onChangeDraft={updateDraft}
-            onDeleteDraft={removeDraft}
-          />
-        )}
-      </main>
+      <DocumentImportWorkspace
+        destination="paper"
+        loading={loading}
+        drafts={drafts}
+        onError={setParseError}
+        onSubmit={processImportFile}
+        onChangeDraft={updateDraft}
+        onDeleteDraft={removeDraft}
+      />
 
       <Dialog open={confirmDialogOpen} onOpenChange={setConfirmDialogOpen}>
         <DialogContent className="max-w-2xl">

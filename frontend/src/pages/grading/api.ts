@@ -242,6 +242,7 @@ export interface GradingCandidateDetailResponse {
     source_task_id: string;
   } | null;
   suggested_score: number | null;
+  confirmed_score?: number | null;
   max_score: number;
   question_type: "short_answer" | "code";
   student_answer_raw: string;

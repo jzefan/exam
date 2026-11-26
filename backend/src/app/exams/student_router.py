@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 
 from app.activity_logs.service import CATEGORY_EXAM, log_event
 import httpx
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import CurrentUser
@@ -49,6 +49,7 @@ from app.exams.time_utils import coerce_persisted_exam_datetime_to_utc
 from app.exams.wrong_answers import (
     REMEDIAL_DEFAULT_TOTAL,
     REMEDIAL_MAX_TOTAL,
+    classroom_wrong_answer_is_visible,
     collect_wrong_question_groups,
     count_remedial_practices_by_source,
     create_remedial_practice,
@@ -64,6 +65,8 @@ from app.exams.student_schemas import (
     AppealCreateRequest,
     AppealResponse,
     AttemptStatusResponse,
+    ClassroomQuestionFeedback,
+    ClassroomStudentState,
     RemedialPracticeAnalysisResponse,
     RemedialPracticeCreateRequest,
     RemedialPracticeCreateResponse,
@@ -88,6 +91,7 @@ from app.exams.student_schemas import (
     WrongAnswerListItem,
 )
 from app.grading.models import GradingAuditEvent, GradingTask, RoleBinding
+from app.grading.answer_attachments import answer_attachment_refs
 from app.grading.service import (
     apply_grading_task_failure_to_exam_submission,
     apply_grading_task_result_to_exam_submission,
@@ -895,6 +899,7 @@ def _build_grading_task_payload(
     answer_content: dict[str, Any],
     role_binding_version: int,
     source_business_id: str,
+    teacher_prompt: str | None = None,
 ) -> dict[str, Any]:
     question_type = _question_type_value(question.type)
     question_content = question.content.get("text") if isinstance(question.content, dict) else None
@@ -904,21 +909,38 @@ def _build_grading_task_payload(
     standard_answers = _build_standard_answers(question_type, standard_answer, question.analysis)
     scoring_points = _build_scoring_points(question_type, standard_answer, question_content_structured)
     rubric_definition, dimension_weights = _build_default_rubric_definition(question_type, question_score)
+    if not _is_subjective_question_type(question_type):
+        expected = (
+            _get_fill_in_expected_answers(standard_answer)
+            if question_type == QuestionType.FILL_IN.value else standard_answer.get("correct")
+        )
+        standard_answers = [{"correct": expected}]
+        if question.options:
+            raw_question_content += f"\n选项：{json.dumps(question.options, ensure_ascii=False)}"
+        scoring_points = []
+        dimension_weights = {"accuracy": 1.0}
+        rubric_definition = {"dimensions": [{
+            "key": "accuracy", "label": "答案准确性", "max_score": question_score,
+            "criteria": "根据参考答案及教师评分要求，按选项、判断值或各空的答案给分。",
+        }]}
     language = answer_content.get("language") if isinstance(answer_content.get("language"), str) else None
 
     return {
         "source_type": "exam_submission",
         "source_business_id": source_business_id,
+        "teacher_prompt": teacher_prompt,
         "question_type": question_type,
         "question_content": raw_question_content or question.title,
         "subject": exam.title,
         "language": "zh-CN",
-        "max_score": int(round(question_score)),
+        "max_score": question_score if exam.classroom_mode or teacher_prompt is not None else int(round(question_score)),
         "knowledge_tags": [],
         "fatal_rule_enabled": True,
         "student_answer_raw": _extract_answer_text(answer_content),
         "student_answer_structured": answer_content,
-        "attachment_refs": _extract_attachment_refs(answer_content),
+        "attachment_refs": (
+            answer_attachment_refs(answer_content) if exam.classroom_mode else _extract_attachment_refs(answer_content)
+        ),
         "standard_answers": standard_answers,
         "rubric_definition": rubric_definition,
         "scoring_points": scoring_points,
@@ -1770,6 +1792,143 @@ async def _get_exam_question_for_student(
     return question
 
 
+def _student_question_payload(item: ExamQuestion) -> StudentQuestionPayload:
+    question = item.question
+    return StudentQuestionPayload(
+        question_id=item.question_id,
+        order=item.order,
+        score=item.score_override if item.score_override is not None else question.score,
+        type=question.type.value,
+        title=question.title,
+        content=_build_student_question_content(question),
+        options=sanitize_question_options(question.options) if isinstance(question.options, list) else question.options,
+    )
+
+
+async def _classroom_progress(
+    db: AsyncSession, exam: Exam, student_id: uuid.UUID,
+) -> tuple[ExamQuestion | None, set[uuid.UUID]]:
+    submitted = set(await db.scalars(
+        select(StudentExamAnswer.question_id).where(
+            StudentExamAnswer.exam_id == exam.id,
+            StudentExamAnswer.student_id == student_id,
+        )
+    ))
+    question = await db.scalar(
+        select(ExamQuestion)
+        .where(ExamQuestion.exam_id == exam.id, ExamQuestion.question_id.not_in(submitted))
+        .order_by(ExamQuestion.order)
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    return question, submitted
+
+
+async def _ensure_current_classroom_question(
+    db: AsyncSession, exam: Exam, student_id: uuid.UUID, question_id: uuid.UUID,
+) -> None:
+    if exam.status != "ongoing":
+        raise HTTPException(410, "课堂活动已结束")
+    question, _submitted = await _classroom_progress(db, exam, student_id)
+    if question is None or question.question_id != question_id:
+        raise HTTPException(409, "请先完成当前题目")
+
+
+def _ensure_classroom_results_available(exam: Exam) -> None:
+    if exam.classroom_mode and exam.status == "ongoing":
+        raise HTTPException(409, "课堂活动结束后可查看成绩和解析")
+
+
+@router.get("/exams/{exam_id}/classroom", response_model=ClassroomStudentState)
+async def get_classroom_state(
+    exam_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: CurrentUser,
+) -> ClassroomStudentState:
+    # Read only this student's answers and at most one unsubmitted question.
+    published_count = select(func.count()).where(ExamQuestion.exam_id == exam_id).scalar_subquery()
+    student_answers = select(StudentExamAnswer.question_id).where(
+        StudentExamAnswer.exam_id == exam_id, StudentExamAnswer.student_id == user.id,
+    )
+    submitted_count = select(func.count()).select_from(student_answers.subquery()).scalar_subquery()
+    row = (await db.execute(
+        select(
+            Exam.title, Exam.status, Exam.category, Exam.show_result, Exam.show_score,
+            ExamStudent.grading_status, ExamStudent.latest_submission_id, published_count, submitted_count,
+        )
+        .join(ExamStudent, ExamStudent.exam_id == Exam.id)
+        .where(Exam.id == exam_id, Exam.classroom_mode.is_(True), Exam.deleted_at.is_(None), ExamStudent.student_id == user.id)
+    )).one_or_none()
+    if row is None:
+        raise HTTPException(404, "课堂活动不存在")
+    title, exam_status, category, show_result, show_score, grading_status, submission_id, published, submitted = row
+    is_open = exam_status == "ongoing"
+    question = None
+    if is_open and published > submitted:
+        item = await db.scalar(
+            select(ExamQuestion)
+            .where(ExamQuestion.exam_id == exam_id, ExamQuestion.question_id.not_in(student_answers))
+            .order_by(ExamQuestion.order)
+            .limit(1)
+        )
+        if item is not None:
+            question = _student_question_payload(item)
+    feedback_items = []
+    if submitted and (show_result or category == "practice"):
+        pending = (
+            await list_active_exam_submission_task_question_ids(
+                db, exam_id=exam_id, student_id=user.id, submission_id=submission_id,
+            )
+            if grading_status == GradingStatus.PENDING_AI.value else set()
+        )
+        results = (await db.execute(
+            select(
+                StudentExamAnswer.question_id, ExamQuestion.order, Question.title, Question.type,
+                func.coalesce(ExamQuestion.score_override, Question.score), StudentExamAnswer.score_awarded,
+                StudentExamAnswer.feedback,
+            )
+            .join(ExamQuestion, ExamQuestion.exam_id == StudentExamAnswer.exam_id)
+            .join(Question, Question.id == ExamQuestion.question_id)
+            .where(
+                StudentExamAnswer.exam_id == exam_id, StudentExamAnswer.student_id == user.id,
+                ExamQuestion.question_id == StudentExamAnswer.question_id,
+            )
+            .order_by(ExamQuestion.order.desc())
+        )).all()
+        for question_id, order, question_title, question_type, total_score, score, feedback in results:
+            feedback = feedback or {}
+            state = "graded"
+            if not feedback.get("manual_score"):
+                if question_id in pending or (
+                    grading_status == GradingStatus.PENDING_AI.value and not feedback
+                    and (category == "practice" or _is_subjective_question_type(_question_type_value(question_type)))
+                ):
+                    state = "pending"
+                elif feedback.get("grading_failed"):
+                    state = "failed"
+                elif feedback.get("awaiting_manual_grade"):
+                    state = "waiting"
+            has_ai_feedback = not feedback.get("grading_failed") or bool(feedback.get("dimensions"))
+            feedback_items.append(ClassroomQuestionFeedback(
+                question_id=question_id, order=order, title=question_title, grading_state=state,
+                score_awarded=score if show_score and state == "graded" else None,
+                total_score=total_score if show_score else None,
+                teacher_comment=feedback.get("teacher_comment"),
+                strengths=(feedback.get("strengths") or []) if has_ai_feedback else [],
+                deductions=(feedback.get("deductions") or []) if has_ai_feedback else [],
+                suggestions=(feedback.get("suggestions") or []) if has_ai_feedback else [],
+            ))
+    return ClassroomStudentState(
+        title=title,
+        open=is_open,
+        question=question,
+        published_count=published,
+        submitted_count=submitted,
+        ai_grading_pending=grading_status == GradingStatus.PENDING_AI.value,
+        question_feedback=feedback_items,
+    )
+
+
 @router.post("/exams/{exam_id}/start", response_model=StudentExamStartResponse)
 async def start_exam(
     exam_id: uuid.UUID,
@@ -1779,6 +1938,8 @@ async def start_exam(
     payload: StartExamRequest | None = None,
 ) -> StudentExamStartResponse:
     exam, exam_student = await _get_exam_for_student(db, exam_id, user.id)
+    if exam.classroom_mode:
+        raise HTTPException(409, {"code": "classroom_mode"})
     _ensure_exam_open(exam)
     was_retake = False
     wants_retake = bool(payload and payload.retake)
@@ -1818,22 +1979,7 @@ async def start_exam(
         await db.refresh(exam)
         exam_student = next(item for item in exam.exam_students if item.student_id == user.id)
 
-    questions = [
-        StudentQuestionPayload(
-            question_id=eq.question_id,
-            order=eq.order,
-            score=eq.score_override if eq.score_override is not None else eq.question.score,
-            type=eq.question.type.value,
-            title=eq.question.title,
-            content=_build_student_question_content(eq.question),
-            options=(
-                sanitize_question_options(eq.question.options)
-                if isinstance(eq.question.options, list)
-                else eq.question.options
-            ),
-        )
-        for eq in sorted(exam.exam_questions, key=lambda item: item.order)
-    ]
+    questions = [_student_question_payload(item) for item in sorted(exam.exam_questions, key=lambda item: item.order)]
 
     if started_fresh or was_retake:
         await log_event(
@@ -1995,6 +2141,7 @@ async def explain_selected_question_text(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> StreamingResponse:
     exam, exam_student = await _get_exam_for_student(db, exam_id, user.id)
+    _ensure_classroom_results_available(exam)
     question = (
         await db.execute(
             select(Question)
@@ -2066,7 +2213,10 @@ async def run_exam_question_code(
 ) -> StudentCodeRunResponse:
     exam, exam_student = await _get_exam_for_student(db, exam_id, user.id)
     _ensure_exam_open(exam)
-    _ensure_exam_attempt_in_progress(exam, exam_student)
+    if exam.classroom_mode:
+        await _ensure_current_classroom_question(db, exam, user.id, question_id)
+    else:
+        _ensure_exam_attempt_in_progress(exam, exam_student)
     question = await _get_exam_question_for_student(db, exam, question_id)
 
     sample_tests: list[dict[str, Any]] = []
@@ -2094,7 +2244,10 @@ async def stream_exam_question_lsp(
         try:
             exam, exam_student = await _get_exam_for_student(db, exam_id, user.id)
             _ensure_exam_open(exam)
-            _ensure_exam_attempt_in_progress_for_websocket(exam, exam_student)
+            if exam.classroom_mode:
+                await _ensure_current_classroom_question(db, exam, user.id, question_id)
+            else:
+                _ensure_exam_attempt_in_progress_for_websocket(exam, exam_student)
             await _get_exam_question_for_student(db, exam, question_id)
             parsed_language = _parse_lsp_language(language)
         except HTTPException as exc:
@@ -2231,14 +2384,54 @@ async def submit_exam(
     payload: SubmitExamRequest | None = None,
 ) -> SubmitExamResponse:
     exam, exam_student = await _get_exam_for_student(db, exam_id, user.id)
+    classroom_question_id = payload.classroom_question_id if payload else None
+    sorted_exam_questions = sorted(exam.exam_questions, key=lambda item: item.order)
+    classroom_practice = exam.classroom_mode and exam.category == "practice"
+    auto_grade = True
+    if exam.classroom_mode:
+        if (
+            classroom_question_id is None or payload is None or len(payload.answers) != 1
+            or payload.answers[0].question_id != classroom_question_id
+        ):
+            raise HTTPException(422, "请逐题提交答案")
+        # A shared lock lets students submit concurrently and serializes submissions with
+        # the teacher enabling grading or closing the activity.
+        classroom = (await db.execute(
+            select(Exam.status, Exam.classroom_ai_grading_enabled, Exam.classroom_grading_prompt)
+            .where(Exam.id == exam.id, Exam.deleted_at.is_(None))
+            .with_for_update(read=True, of=Exam)
+        )).one_or_none()
+        if classroom is None:
+            raise HTTPException(404, "课堂活动不存在")
+        current_status, ai_enabled, classroom_prompt = classroom
+        auto_grade = not classroom_practice or ai_enabled
+        exam_student = await db.scalar(
+            select(ExamStudent)
+            .where(ExamStudent.exam_id == exam.id, ExamStudent.student_id == user.id)
+            .with_for_update(of=ExamStudent)
+            .execution_options(populate_existing=True)
+        )
+        if exam_student is None:
+            raise HTTPException(404, "课堂活动不存在")
+        next_question, submitted = await _classroom_progress(db, exam, user.id)
+        if classroom_question_id in submitted:
+            return SubmitExamResponse(submitted=True, grading_status=exam_student.grading_status)
+        if current_status != "ongoing":
+            raise HTTPException(410, "课堂活动已结束")
+        if next_question is None or next_question.question_id != classroom_question_id:
+            raise HTTPException(409, "请先完成当前题目")
+        sorted_exam_questions = [next_question]
+    elif classroom_question_id is not None:
+        raise HTTPException(422, "当前活动不支持逐题提交")
+
     state = exam_student.attempt_state
-    if state in (ExamAttemptState.SUBMITTED.value, ExamAttemptState.GRADED.value):
+    if not exam.classroom_mode and state in (ExamAttemptState.SUBMITTED.value, ExamAttemptState.GRADED.value):
         return SubmitExamResponse(
             submitted=True,
             score=exam_student.score,
             grading_status=exam_student.grading_status,
         )
-    if state == ExamAttemptState.EXPIRED.value:
+    if not exam.classroom_mode and state == ExamAttemptState.EXPIRED.value:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="Exam window closed")
 
     answers_map = dict(exam_student.saved_answers or {})
@@ -2249,28 +2442,29 @@ async def submit_exam(
         )
 
     now = _utcnow()
-    next_attempt_no = exam_student.submission_count + 1
-    submission = StudentExamSubmission(
-        exam_id=exam.id,
-        student_id=user.id,
-        attempt_no=next_attempt_no,
-        submitted_at=now,
-        grading_status=GradingStatus.REVIEWED.value,
-        objective_score=0.0,
-        subjective_score=0.0,
-        score=0.0,
-    )
-    db.add(submission)
-    await db.flush()
-
-    await db.execute(
-        delete(StudentExamAnswer).where(
-            StudentExamAnswer.exam_id == exam.id,
-            StudentExamAnswer.student_id == user.id,
+    submission = None
+    if exam.classroom_mode and exam_student.latest_submission_id is not None:
+        submission = await db.get(StudentExamSubmission, exam_student.latest_submission_id)
+    if submission is None:
+        submission = StudentExamSubmission(
+            exam_id=exam.id,
+            student_id=user.id,
+            attempt_no=exam_student.submission_count + 1,
+            submitted_at=now,
+            grading_status=GradingStatus.REVIEWED.value,
+            objective_score=0.0,
+            subjective_score=0.0,
+            score=0.0,
         )
-    )
-
-    sorted_exam_questions = sorted(exam.exam_questions, key=lambda item: item.order)
+        db.add(submission)
+        await db.flush()
+    if not exam.classroom_mode:
+        await db.execute(
+            delete(StudentExamAnswer).where(
+                StudentExamAnswer.exam_id == exam.id,
+                StudentExamAnswer.student_id == user.id,
+            )
+        )
 
     answer_contents: dict[uuid.UUID, dict[str, Any]] = {}
     for exam_question in sorted_exam_questions:
@@ -2285,7 +2479,7 @@ async def submit_exam(
     objective_questions = [
         item
         for item in sorted_exam_questions
-        if not _is_subjective_question_type(
+        if not classroom_practice and not _is_subjective_question_type(
             item.question.type.value
             if isinstance(item.question.type, QuestionType)
             else str(item.question.type)
@@ -2316,12 +2510,11 @@ async def submit_exam(
     }
 
     # Pass 1: grade objectives in-memory, collect subjective payloads for deferred creation.
-    objective_score = 0.0
+    objective_score = float(exam_student.objective_score or 0) if exam.classroom_mode else 0.0
     answer_rows: list[StudentExamAnswer] = []
     submission_answer_rows: list[StudentExamSubmissionAnswer] = []
     wrong_question_ids: list[uuid.UUID] = []
     subjective_payloads: list[dict[str, Any]] = []
-    has_subjective = False
     role_binding_version: int | None = None
 
     for exam_question in sorted_exam_questions:
@@ -2331,8 +2524,9 @@ async def submit_exam(
         question_type = question.type.value if isinstance(question.type, QuestionType) else str(question.type)
         is_subjective = _is_subjective_question_type(question_type)
 
-        if is_subjective:
-            has_subjective = True
+        if not auto_grade:
+            score_awarded, is_correct, feedback = 0.0, False, {"awaiting_manual_grade": True}
+        elif is_subjective or classroom_practice:
             if role_binding_version is None:
                 role_binding_version = await _get_active_role_binding_version(db)
             score_awarded = 0.0
@@ -2346,6 +2540,10 @@ async def submit_exam(
                     answer_content=answer_content,
                     role_binding_version=role_binding_version,
                     source_business_id=f"{exam.id}:{question.id}:{user.id}:{submission.id}",
+                    teacher_prompt=(
+                        exam_question.grading_prompt or classroom_prompt or ""
+                        if exam.classroom_mode else exam_question.grading_prompt
+                    ),
                 )
             )
         else:
@@ -2377,7 +2575,7 @@ async def submit_exam(
                 feedback=feedback,
             )
         )
-        if not is_correct and not is_subjective:
+        if question.id in objective_grades and not is_correct:
             wrong_question_ids.append(question.id)
 
     # Single batched insert — one round-trip instead of N.
@@ -2393,17 +2591,24 @@ async def submit_exam(
     exam_student.submitted_at = now
     exam_student.saved_answers = answers_map
     exam_student.latest_submission_id = submission.id
-    exam_student.submission_count = next_attempt_no
+    exam_student.submission_count = submission.attempt_no
     exam_student.objective_score = round(objective_score, 2)
-    exam_student.subjective_score = 0.0
-    exam_student.score = round(objective_score, 2)
-    if has_subjective:
+    if exam.classroom_mode:
+        exam_student.started_at = exam_student.started_at or now
+        submission.submitted_at = now
+    else:
+        exam_student.subjective_score = 0.0
+    exam_student.score = round(objective_score + float(exam_student.subjective_score or 0), 2)
+    if task_ids or (exam.classroom_mode and exam_student.grading_status == GradingStatus.PENDING_AI.value):
         exam_student.grading_status = GradingStatus.PENDING_AI.value
         exam_student.attempt_state = ExamAttemptState.SUBMITTED.value
         exam_student.ai_scored_at = None
-        exam_student.reviewed_at = None
+        if not exam.classroom_mode:
+            exam_student.reviewed_at = None
         exam_student.graded_at = None
-    else:
+    elif not auto_grade:
+        exam_student.attempt_state = ExamAttemptState.SUBMITTED.value
+    elif not exam.classroom_mode or exam_student.grading_status == GradingStatus.REVIEWED.value:
         exam_student.grading_status = GradingStatus.REVIEWED.value
         exam_student.attempt_state = ExamAttemptState.GRADED.value
         exam_student.ai_scored_at = now
@@ -2438,7 +2643,8 @@ async def submit_exam(
         metadata={
             "title": exam.title,
             "category": exam.category,
-            "attempt_no": next_attempt_no,
+            "attempt_no": submission.attempt_no,
+            **({"question_id": str(classroom_question_id)} if classroom_question_id else {}),
             "score": exam_student.score,
         },
         request=request,
@@ -2447,7 +2653,7 @@ async def submit_exam(
 
     return SubmitExamResponse(
         submitted=True,
-        score=exam_student.score,
+        score=None if exam.classroom_mode else exam_student.score,
         grading_status=exam_student.grading_status,
     )
 
@@ -2459,6 +2665,7 @@ async def get_exam_result(
     user: CurrentUser,
 ) -> StudentExamResultResponse:
     exam, exam_student = await _get_exam_for_student(db, exam_id, user.id)
+    _ensure_classroom_results_available(exam)
     if exam_student.submitted_at is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam not submitted")
 
@@ -2467,6 +2674,7 @@ async def get_exam_result(
     if not exam.show_result and not is_pending_ai and exam.category != "practice":
         return StudentExamResultResponse(
             exam_id=exam.id,
+            classroom_mode=exam.classroom_mode,
             title=exam.title,
             submitted_at=exam_student.submitted_at,
             total_score=exam.total_score,
@@ -2499,7 +2707,6 @@ async def get_exam_result(
         item.question_id: item for item in appeals_result.scalars().all()
     }
 
-    _SUBJECTIVE_TYPES = {"short_answer", "essay", "code"}
     pending_question_ids = (
         await list_active_exam_submission_task_question_ids(
             db,
@@ -2517,13 +2724,14 @@ async def get_exam_result(
         answer = answers.get(question.id)
         appeal = appeals.get(question.id)
         answer_feedback = (answer.feedback or {}) if answer else {}
-        grading_failed = bool(answer_feedback.get("grading_failed"))
-        needs_human_review = bool(answer_feedback.get("needs_human_review"))
+        classroom_teacher_scored = exam.classroom_mode and bool(answer_feedback.get("manual_score"))
+        grading_failed = bool(answer_feedback.get("grading_failed")) and not classroom_teacher_scored
+        needs_human_review = bool(answer_feedback.get("needs_human_review")) and not classroom_teacher_scored
         grading_pending = (
             question.id in pending_question_ids
-            and question.type.value in _SUBJECTIVE_TYPES
-            and not grading_failed
+            and not classroom_teacher_scored
         )
+        grading_waiting = bool(answer_feedback.get("awaiting_manual_grade")) and not grading_pending and not grading_failed
         question_items.append(
             StudentExamResultQuestionResponse(
                 question_id=question.id,
@@ -2543,17 +2751,20 @@ async def get_exam_result(
                 appeal_reason=appeal.reason if appeal else None,
                 appeal_reply=appeal.teacher_reply if appeal else None,
                 grading_pending=grading_pending,
-                grading_failed=grading_failed,
-                needs_human_review=needs_human_review,
+                grading_waiting=grading_waiting,
+                grading_failed=grading_failed and not grading_pending,
+                needs_human_review=needs_human_review and not grading_pending,
             )
         )
 
+    waiting = any(item.grading_waiting for item in question_items)
     return StudentExamResultResponse(
         exam_id=exam.id,
+        classroom_mode=exam.classroom_mode,
         title=exam.title,
         submitted_at=exam_student.submitted_at,
         total_score=exam.total_score,
-        score=exam_student.score,
+        score=None if waiting else exam_student.score,
         objective_score=exam_student.objective_score,
         subjective_score=exam_student.subjective_score,
         grading_status=exam_student.grading_status,
@@ -2561,9 +2772,9 @@ async def get_exam_result(
         can_retake=_can_start_retake(exam, exam_student),
         show_score=exam.show_score,
         blocked_reason=(
-            "主观题正在进行 AI 评分，主观题分数将在评估完成后更新。客观题分数已可见。"
+            "AI 正在评分，评分完成后会更新得分和反馈。"
             if is_pending_ai
-            else None
+            else ("部分题目待教师评分" if waiting else None)
         ),
         questions=question_items,
     )
@@ -2588,6 +2799,7 @@ async def regrade_subjective_question(
     submitted exam.
     """
     exam, exam_student = await _get_exam_for_student(db, exam_id, user.id)
+    _ensure_classroom_results_available(exam)
     if exam_student.submitted_at is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam not submitted")
 
@@ -2766,6 +2978,7 @@ async def get_wrong_answer_detail(
         .where(
             StudentQuestionProgress.id == progress_id,
             StudentQuestionProgress.student_id == user.id,
+            classroom_wrong_answer_is_visible(),
         )
     )
     row = result.one_or_none()
@@ -2826,6 +3039,7 @@ async def explain_selected_wrong_answer_text(
             StudentQuestionProgress.id == progress_id,
             StudentQuestionProgress.student_id == user.id,
             StudentQuestionProgress.wrong_count > 0,
+            classroom_wrong_answer_is_visible(),
         )
     )
     row = result.one_or_none()

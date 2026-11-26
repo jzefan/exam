@@ -5,7 +5,7 @@ import { render, screen } from "@/test/test-utils";
 
 import { ShortAnswerQuestion } from "./short-answer-question";
 
-vi.mock("@monaco-editor/react", () => ({
+vi.mock("./exam-code-editor", () => ({
   default: ({ language, value }: { language?: string; value?: string }) => (
     <div data-testid="monaco-editor" data-language={language}>
       {value ?? ""}
@@ -38,6 +38,7 @@ describe("ShortAnswerQuestion", () => {
     );
 
     expect(screen.getByTestId("rich-text-editor")).toBeInTheDocument();
+    expect(screen.queryByText("仅支持粘贴图片")).not.toBeInTheDocument();
     expect(screen.queryByTestId("monaco-editor")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "编写 SQL" })).not.toBeInTheDocument();
   });
@@ -64,6 +65,7 @@ describe("ShortAnswerQuestion", () => {
     await user.click(screen.getByRole("button", { name: "编写 SQL" }));
 
     expect(screen.getByTestId("monaco-editor")).toBeInTheDocument();
+    expect(screen.queryByText("不可复制、粘贴")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "返回普通作答" })).toBeInTheDocument();
   });
 

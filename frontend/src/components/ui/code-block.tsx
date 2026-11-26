@@ -6,6 +6,7 @@ import cpp from "highlight.js/lib/languages/cpp";
 import c from "highlight.js/lib/languages/c";
 import go from "highlight.js/lib/languages/go";
 import sql from "highlight.js/lib/languages/sql";
+import plaintext from "highlight.js/lib/languages/plaintext";
 
 hljs.registerLanguage("python", python);
 hljs.registerLanguage("javascript", javascript);
@@ -14,6 +15,7 @@ hljs.registerLanguage("cpp", cpp);
 hljs.registerLanguage("c", c);
 hljs.registerLanguage("go", go);
 hljs.registerLanguage("sql", sql);
+hljs.registerLanguage("plaintext", plaintext);
 
 interface CodeBlockProps {
   code: string;
@@ -34,12 +36,12 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
   );
 }
 
-export function highlightCode(code: string, language?: string) {
+export function highlightCode(code: string, language?: string, autoDetect = true) {
   try {
     if (language && hljs.getLanguage(language)) {
       return hljs.highlight(code, { language }).value;
     }
-    return hljs.highlightAuto(code).value;
+    return autoDetect ? hljs.highlightAuto(code).value : escapeHtml(code);
   } catch {
     return escapeHtml(code);
   }

@@ -24,9 +24,9 @@ import {
   getStudentAnswerCodeLanguage,
   inferStudentAnswerLanguage,
   renderAnswerAsCode,
-  renderAnswerSummary,
   renderStandardAnswer,
 } from "./utils";
+import { SubmittedAnswer } from "./components/submitted-answer";
 import { getStudentLocale, getStudentQuestionTypeLabel, tStudent } from "./i18n";
 import { resolveStudentReturnHref } from "./wrong-answer-shared";
 import { useIsMobile } from "@/hooks/use-viewport";
@@ -84,6 +84,31 @@ export function ExamResultPage() {
   useEffect(() => {
     void loadResult();
   }, [id]);
+
+  const refreshingClassroomGrades = Boolean(result?.classroom_mode && (
+    result.grading_status === "pending_ai" || result.questions.some((question) => question.grading_waiting)
+  ));
+  useEffect(() => {
+    if (!id || !refreshingClassroomGrades) return;
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout>;
+    async function refreshGrading() {
+      try {
+        const response = await api.get<IExamResult>(`/api/student/exams/${id}/result`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setResult(response.data);
+        if (response.data.grading_status !== "pending_ai" && !response.data.questions.some((question) => question.grading_waiting)) return;
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      timeout = setTimeout(refreshGrading, 3000);
+    }
+    timeout = setTimeout(refreshGrading, 3000);
+    return () => {
+      controller.abort();
+      clearTimeout(timeout);
+    };
+  }, [id, refreshingClassroomGrades]);
 
   useEffect(() => {
     setActiveQuestionIndex(0);
@@ -174,7 +199,7 @@ export function ExamResultPage() {
   const allQuestionDetailsExpanded =
     viewMode === "all" && questions.length > 0 && questions.every((question) => expandedQuestionDetails[question.question_id]);
   const correctCount = questions.filter((question) => question.is_correct).length;
-  const incorrectCount = questions.length - correctCount;
+  const incorrectCount = questions.filter((question) => !question.is_correct && !question.grading_waiting).length;
   const handleRetake = () => {
     if (!result?.can_retake) return;
     navigate(`/my-exams/${result.exam_id}/take?${retakeSearch}`);
@@ -252,6 +277,7 @@ export function ExamResultPage() {
   const canExplainQuestion = (question: IExamResult["questions"][number]) =>
     !question.is_correct &&
     !question.grading_pending &&
+    !question.grading_waiting &&
     !question.grading_failed &&
     !question.needs_human_review;
 
@@ -336,26 +362,28 @@ export function ExamResultPage() {
     const info = getAnswerRenderInfo(question);
     if (info.shouldRenderStudentCode) {
       return (
-        <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
-          <div className="mb-2 text-[12px] capitalize text-muted-foreground">
-            {info.studentCodeLanguage ?? "code"}
+        <SubmittedAnswer answer={question.answer_content}>
+          <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
+            <div className="mb-2 text-[12px] capitalize text-muted-foreground">
+              {info.studentCodeLanguage ?? "code"}
+            </div>
+            <CodeBlock code={info.studentCode} language={info.studentCodeLanguage} />
           </div>
-          <CodeBlock code={info.studentCode} language={info.studentCodeLanguage} />
-        </div>
+        </SubmittedAnswer>
       );
     }
     if (info.isSqlAnswer) {
       return (
-        <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
-          <div className="mb-2 text-[12px] text-muted-foreground">SQL</div>
-          <CodeBlock code={info.studentCode} language="sql" />
-        </div>
+        <SubmittedAnswer answer={question.answer_content}>
+          <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
+            <div className="mb-2 text-[12px] text-muted-foreground">SQL</div>
+            <CodeBlock code={info.studentCode} language="sql" />
+          </div>
+        </SubmittedAnswer>
       );
     }
     return (
-      <p className="mt-2 text-[14px] leading-6 text-muted-foreground">
-        <LatexText>{renderAnswerSummary(question.answer_content)}</LatexText>
-      </p>
+      <SubmittedAnswer answer={question.answer_content} className="mt-2 text-[14px] leading-6 text-muted-foreground" />
     );
   };
 
@@ -438,7 +466,9 @@ export function ExamResultPage() {
             {result.show_score ? (
             <div className="text-right">
               <p className="text-[12px] text-muted-foreground">{tStudent("result_score", undefined, locale)}</p>
-              {question.grading_pending ? (
+              {question.grading_waiting ? (
+                <p className="text-[13px] font-medium text-muted-foreground">待教师评分</p>
+              ) : question.grading_pending ? (
                 <p className="text-[13px] font-medium text-amber-600">
                   <Brain className="inline h-3.5 w-3.5 mr-1" />
                   {tStudent("result_grading_pending", undefined, locale) || "评估中"}
@@ -509,6 +539,12 @@ export function ExamResultPage() {
           ) : null}
 
           <div className="flex flex-col gap-3">
+            {question.feedback.teacher_comment ? (
+              <div className="rounded-xl border bg-muted/20 p-4 text-sm">
+                <p className="font-medium">{locale === "en" ? "Teacher feedback" : "教师评语"}</p>
+                <p className="mt-2 whitespace-pre-wrap break-words text-muted-foreground">{question.feedback.teacher_comment}</p>
+              </div>
+            ) : null}
             {detailsExpanded && !isObjectiveQuestion ? (
               <>
                 <div className="rounded-xl border border-border/70 bg-muted/20 p-4">
@@ -790,7 +826,7 @@ export function ExamResultPage() {
 
   const renderNavQuestionButton = (question: IExamResult["questions"][number], index: number) => {
     const isActive = index === safeQuestionIndex;
-    const statusLabel = question.grading_pending
+    const statusLabel = question.grading_waiting ? "待教师评分" : question.grading_pending
       ? (tStudent("result_grading_pending", undefined, locale) || "评估中")
       : question.needs_human_review
         ? "待人工复核"
@@ -799,14 +835,14 @@ export function ExamResultPage() {
           : question.is_correct
             ? tStudent("result_correct", undefined, locale)
             : tStudent("result_incorrect", undefined, locale);
-    const showAttentionState = question.grading_pending || question.needs_human_review || question.grading_failed;
+    const showAttentionState = question.grading_pending || question.grading_waiting || question.needs_human_review || question.grading_failed;
 
     return (
       <button
         key={question.question_id}
         type="button"
-        aria-label={`${tStudent("result_jump_to_question", { number: question.order + 1 }, locale)}，${getStudentQuestionTypeLabel(question.type, locale)}，${statusLabel}，${result.show_score ? `${question.score_awarded}/${question.total_score}` : statusLabel}`}
-        title={`${tStudent("result_question_number", { number: question.order + 1 }, locale)} · ${statusLabel} · ${result.show_score ? `${question.score_awarded}/${question.total_score}` : statusLabel}`}
+        aria-label={`${tStudent("result_jump_to_question", { number: question.order + 1 }, locale)}，${getStudentQuestionTypeLabel(question.type, locale)}，${statusLabel}，${result.show_score && !question.grading_waiting ? `${question.score_awarded}/${question.total_score}` : statusLabel}`}
+        title={`${tStudent("result_question_number", { number: question.order + 1 }, locale)} · ${statusLabel} · ${result.show_score && !question.grading_waiting ? `${question.score_awarded}/${question.total_score}` : statusLabel}`}
         onClick={() => setActiveQuestionIndex(index)}
         className={cn(
           "group flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl border text-center transition-all",
@@ -820,7 +856,7 @@ export function ExamResultPage() {
         )}
       >
         <span className="text-sm font-semibold tabular-nums leading-none">{question.order + 1}</span>
-        {question.grading_pending || question.needs_human_review ? (
+        {question.grading_pending || question.grading_waiting || question.needs_human_review ? (
           <span className="h-1.5 w-6 rounded-full bg-amber-400/75" />
         ) : question.grading_failed ? (
           <span className="h-1.5 w-6 rounded-full bg-destructive/75" />
@@ -833,7 +869,7 @@ export function ExamResultPage() {
           />
         )}
         <span className="text-[10px] font-medium tabular-nums text-muted-foreground">
-          {question.grading_pending ? "—" : result.show_score ? `${question.score_awarded}/${question.total_score}` : (question.is_correct ? tStudent("result_correct", undefined, locale) : tStudent("result_incorrect", undefined, locale))}
+          {question.grading_pending || question.grading_waiting ? "—" : result.show_score ? `${question.score_awarded}/${question.total_score}` : (question.is_correct ? tStudent("result_correct", undefined, locale) : tStudent("result_incorrect", undefined, locale))}
         </span>
       </button>
     );
@@ -846,13 +882,13 @@ export function ExamResultPage() {
   ) => {
     const isActive = index === activeViewAllQuestionIndex;
     const showAttentionState =
-      question.grading_pending || question.needs_human_review || question.grading_failed;
+      question.grading_pending || question.grading_waiting || question.needs_human_review || question.grading_failed;
     return (
       <button
         key={question.question_id}
         type="button"
         aria-label={tStudent("result_jump_to_question", { number: question.order + 1 }, locale)}
-        title={`${tStudent("result_question_number", { number: question.order + 1 }, locale)} · ${question.grading_pending ? "—" : (result.show_score ? `${question.score_awarded}/${question.total_score}` : (question.is_correct ? tStudent("result_correct", undefined, locale) : tStudent("result_incorrect", undefined, locale)))}`}
+        title={`${tStudent("result_question_number", { number: question.order + 1 }, locale)} · ${question.grading_pending || question.grading_waiting ? "—" : (result.show_score ? `${question.score_awarded}/${question.total_score}` : (question.is_correct ? tStudent("result_correct", undefined, locale) : tStudent("result_incorrect", undefined, locale)))}`}
         onClick={() => scrollToQuestion(index)}
         className={cn(
           size === "sm"
@@ -892,7 +928,7 @@ export function ExamResultPage() {
         <div className="flex flex-col gap-3 px-3 py-3">
           {result.show_score ? (
           <section className="rounded-2xl bg-card px-3 py-3 shadow-sm ring-1 ring-border/60">
-            {result.grading_status === "pending_ai" && result.objective_score != null ? (
+            {result.grading_status === "pending_ai" && result.objective_score != null && !result.classroom_mode ? (
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-muted-foreground">客观题得分</p>
@@ -918,7 +954,7 @@ export function ExamResultPage() {
                   ) : null}
                 </div>
                 <div className="flex shrink-0 items-baseline gap-1">
-                  <span className="text-3xl font-bold leading-none text-primary">{result.score ?? 0}</span>
+                  <span className="text-3xl font-bold leading-none text-primary">{result.score ?? "—"}</span>
                   <span className="text-base font-semibold text-muted-foreground">/{result.total_score}</span>
                 </div>
               </div>
@@ -984,7 +1020,7 @@ export function ExamResultPage() {
           </div>
           <div className="flex flex-col items-end gap-2">
             {result.show_score ? (
-            result.grading_status === "pending_ai" && result.objective_score != null ? (
+            result.grading_status === "pending_ai" && result.objective_score != null && !result.classroom_mode ? (
               <>
                 <div className="rounded-2xl bg-muted px-5 py-3 text-right">
                   <p className="text-[12px] text-muted-foreground">{tStudent("result_objective_score", undefined, locale) || "客观题得分"}</p>
@@ -1001,7 +1037,7 @@ export function ExamResultPage() {
               <div className="rounded-2xl bg-muted px-5 py-4 text-right">
                 <p className="text-[12px] text-muted-foreground">{tStudent("result_total_score", undefined, locale)}</p>
                 <p className="mt-1 text-[16px] font-semibold text-primary">
-                  {result.score ?? 0} / {result.total_score}
+                  {result.score ?? "—"} / {result.total_score}
                 </p>
               </div>
             )

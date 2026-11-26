@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from app.code_runner.schemas import CodeRunCaseResult, CodeRunMode, CodeRunRequest, CodeRunResult
@@ -24,6 +24,7 @@ class SelectedTextExplainRequest(BaseModel):
 
 class SubmitExamRequest(BaseModel):
     answers: list[StudentAnswerItem] = Field(default_factory=list)
+    classroom_question_id: uuid.UUID | None = None
 
 
 class SubmitExamResponse(BaseModel):
@@ -44,6 +45,45 @@ class StudentQuestionPayload(BaseModel):
     title: str
     content: dict[str, Any]
     options: dict[str, Any] | None = None
+
+
+class ClassroomQuestionFeedback(BaseModel):
+    question_id: uuid.UUID
+    order: int
+    title: str
+    score_awarded: float | None = None
+    total_score: float | None = None
+    grading_state: Literal["waiting", "pending", "failed", "graded"]
+    teacher_comment: str | None = None
+    strengths: list[str] = Field(default_factory=list)
+    deductions: list[str] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+
+
+class ClassroomSubmittedAnswer(BaseModel):
+    student_id: uuid.UUID
+    student_name: str
+    answer_content: dict[str, Any]
+    score_awarded: float
+    feedback: dict[str, Any]
+    ai_status: str | None = None
+
+
+class ClassroomQuestionAnswers(BaseModel):
+    total_score: float
+    grading_prompt: str | None = None
+    default_grading_prompt: str = ""
+    answers: list[ClassroomSubmittedAnswer]
+
+
+class ClassroomStudentState(BaseModel):
+    title: str
+    open: bool
+    question: StudentQuestionPayload | None = None
+    published_count: int
+    submitted_count: int
+    ai_grading_pending: bool = False
+    question_feedback: list[ClassroomQuestionFeedback] = Field(default_factory=list)
 
 
 class StudentExamStartResponse(BaseModel):
@@ -79,6 +119,7 @@ class StudentExamResultQuestionResponse(BaseModel):
     appeal_reason: str | None = None
     appeal_reply: str | None = None
     grading_pending: bool = False
+    grading_waiting: bool = False
     grading_failed: bool = False
     needs_human_review: bool = False
 
@@ -100,6 +141,7 @@ class SingleQuestionAIGradeResponse(BaseModel):
 
 class ManualQuestionScoreRequest(BaseModel):
     score_awarded: float = Field(ge=0)
+    feedback_comment: str | None = Field(default=None, max_length=2000)
 
 
 class ManualQuestionScoreResponse(BaseModel):
@@ -124,6 +166,7 @@ class StudentExamCommentResponse(BaseModel):
 
 class StudentExamResultResponse(BaseModel):
     exam_id: uuid.UUID
+    classroom_mode: bool = False
     title: str
     submitted_at: datetime | None = None
     total_score: float

@@ -1,12 +1,11 @@
 import { useGetIdentity, useList } from "@refinedev/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
-  Download,
   Eye,
   LoaderCircle,
   RefreshCw,
@@ -50,10 +49,10 @@ import {
   type SelectedKnowledgePoint,
 } from "@/components/questions/knowledge-point-selector";
 import { useBackgroundTaskNotice } from "@/hooks/use-background-task-notice";
-import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
-import { ImportReviewWorkspace } from "./components/import-review-workspace";
+import { DocumentImportWorkspace, type ImportFiles } from "./components/document-import-workspace";
 import { ImportSourceEditor } from "./components/import-source-editor";
+import { prepareQuestionImport, recognizeQuestionImport, type QuestionImportSource } from "./recognize";
 import {
   clearPersistedQuestionImportJobId,
   isTerminalQuestionImportJobStatus,
@@ -72,34 +71,23 @@ import type {
   QuestionImportDocumentSummary,
   QuestionImportDraft,
   QuestionImportJobResponse,
-  QuestionImportTableInput,
 } from "./import-types";
 import {
   allImportableDraftsHaveKnowledge,
   applySourceDraftEdits,
   buildImportableQuestions,
-  buildStandardImportTemplate,
   buildImportSummary,
   countFastImportEligibleDrafts,
-  detectInlineExamFormat,
   draftNeedsAnswer,
   draftNeedsAnalysis,
   draftNeedsKnowledge,
   emptyImportSummary,
-  exceedsBackendImportLimits,
-  extractQuestionImportPayload,
-  applyZipImageUrls,
   generateImportQuestionTitle,
   getNextDraftIdAfterRemoval,
   getBlockingImportIssues,
-  imageBasename,
   isEligibleForFastImport,
   isMissingAnswerIssue,
-  parseInlineExamQuestions,
-  parseJsonQuestions,
-  parseTemplateQuestions,
   selectEnhanceTargets,
-  structuredJsonText,
 } from "./import-utils";
 
 async function questionApiFetch<T>(
@@ -144,8 +132,6 @@ async function questionApiFetch<T>(
   return response.json() as Promise<T>;
 }
 
-const MAX_FILE_SIZE_BYTES = 40 * 1024 * 1024;
-
 type ImportResultSummary = {
   attempted: number;
   created: number;
@@ -155,14 +141,6 @@ type ImportResultSummary = {
   /** 重复题里被归入本课程题库的条数。 */
   adopted: number;
   importJobId: string | null;
-};
-
-type ImportDocumentPayload = {
-  fileName: string;
-  rawText: string;
-  sourceFormat: "pdf" | "docx" | "md" | "json" | "zip";
-  images: QuestionImportDraft["images"];
-  tables?: QuestionImportTableInput[];
 };
 
 type AiRecognizeOverlayState =
@@ -198,10 +176,8 @@ export function QuestionImportPage() {
   const initialQuestionBankId = new URLSearchParams(window.location.search).get(
     "question_bank_id",
   );
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [drafts, setDrafts] = useState<QuestionImportDraft[]>([]);
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
-  const [sourceFileName, setSourceFileName] = useState("");
   const [loading, setLoading] = useState(false);
   const [aiRecognizing, setAiRecognizing] = useState(false);
   const [aiRecognizeOverlay, setAiRecognizeOverlay] =
@@ -211,9 +187,8 @@ export function QuestionImportPage() {
   const [questionBankId, setQuestionBankId] = useState<string>(
     initialQuestionBankId || "__none__",
   );
-  const [isDragActive, setIsDragActive] = useState(false);
   const [documentPayload, setDocumentPayload] =
-    useState<ImportDocumentPayload | null>(null);
+    useState<QuestionImportSource | null>(null);
   const [recognizedSummary, setRecognizedSummary] =
     useState<QuestionImportDocumentSummary | null>(null);
   const [mode, setMode] = useState<"review" | "source-edit">("review");
@@ -366,284 +341,57 @@ export function QuestionImportPage() {
       : null;
   const showDocxQualityWarning =
     documentPayload?.sourceFormat === "docx" &&
+    !documentPayload.answerFile &&
     summary.visual_retry_recommended;
 
-  const processImportFile = async (file: File | null | undefined) => {
-    if (!file) return;
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      setParseError(
-        `文件过大（${(file.size / 1024 / 1024).toFixed(1)} MB），请上传 ${Math.round(MAX_FILE_SIZE_BYTES / 1024 / 1024)} MB 以内的文件。`,
-      );
-      return;
-    }
+  const applyRecognitionResult = (
+    result: QuestionImportDocumentRecognizeResponse,
+    label = result.mode === "template" ? "标准模板规则解析" : null,
+  ) => {
+    setDrafts(result.drafts);
+    setRecognizedSummary(result.summary);
+    setRuleParseLabel(label);
+    setSourceEdits(Object.fromEntries(result.drafts.map((draft) => [draft.draft_id, draft.raw_text])));
+    setSelectedDraftId(result.drafts[0]?.draft_id ?? null);
+    setMode("review");
+  };
 
+  const recognizeSource = async (source: QuestionImportSource) => {
+    const { result, parseLabel, imageWarnings } = await recognizeQuestionImport(
+      source,
+      navState.courseKpId ?? null,
+    );
+    if (result.drafts.length === 0) {
+      throw new Error("未识别到题目，请检查导入文件后重试。");
+    }
+    applyRecognitionResult(result, parseLabel);
+    setJsonImageWarnings(imageWarnings ?? []);
+    if (result.summary.duplicates_removed > 0) {
+      toast({ title: `已自动去除 ${result.summary.duplicates_removed} 道重复题目` });
+    }
+    return result;
+  };
+
+  const processImportFile = async (files: ImportFiles) => {
     setLoading(true);
     setParseError(null);
     setRuleParseLabel(null);
     setJsonImageWarnings([]);
-
-    let payload: Awaited<ReturnType<typeof extractQuestionImportPayload>> | null = null;
-    let nextDocumentPayload: ImportDocumentPayload | null = null;
-
-    const applyClientParse = (
-      rawText: string,
-      fileName: string,
-      docPayload: ImportDocumentPayload,
-      isJson = false,
-    ) => {
-      // Try JSON parser first if applicable
-      let drafts: QuestionImportDraft[] = [];
-      let parseLabel = "";
-      let unresolvedImageCount = 0;
-
-      if (isJson) {
-        try {
-          const result = parseJsonQuestions(rawText);
-          drafts = result.drafts;
-          parseLabel = "JSON 规则解析";
-
-          // ZIP 图片按文件名回填到草稿；题干 html 里的 <img src> 必须一起替换，
-          // 否则预览和入库后的题干都是破图。
-          const zipResolution = applyZipImageUrls(drafts, docPayload.images ?? []);
-          drafts = zipResolution.drafts;
-
-          const unresolvedImages = result.unresolvedImages.filter(
-            (image) =>
-              !zipResolution.resolvedNames.has(
-                imageBasename(image.filename).toLowerCase(),
-              ),
-          );
-          const imageWarnings = [
-            ...unresolvedImages.map(
-              (img) =>
-                `图片 "${img.filename}" 未上传，建议使用 ZIP 打包上传（JSON + images 文件夹）`,
-            ),
-            ...zipResolution.missing.map(
-              (name) => `图片 "${name}" 未能从 ZIP 中取到，题干里会显示为破图`,
-            ),
-          ];
-          unresolvedImageCount = imageWarnings.length;
-          setJsonImageWarnings(imageWarnings);
-        } catch {
-          // Fall through to other parsers
-        }
-      } else {
-        setJsonImageWarnings([]);
-      }
-
-      // Try inline exam format, then template format
-      if (drafts.length === 0 && detectInlineExamFormat(rawText)) {
-        drafts = parseInlineExamQuestions(rawText);
-        parseLabel = "内联题目规则解析";
-      }
-      if (drafts.length === 0) {
-        drafts = parseTemplateQuestions(rawText);
-        parseLabel = "模板规则解析";
-      }
-      if (drafts.length === 0) return false;
-
-      setDrafts(drafts);
-      setRecognizedSummary(buildImportSummary(drafts));
-      setSourceEdits(
-        Object.fromEntries(drafts.map((d) => [d.draft_id, d.raw_text])),
-      );
-      setSelectedDraftId(drafts[0]?.draft_id ?? null);
-      setDocumentPayload(docPayload);
-      setSourceFileName(fileName);
-      setRuleParseLabel(parseLabel);
-      setMode("review");
-      setParseError(null);
-
-      const descParts: string[] = [];
-      if (isJson) descParts.push("通过前端直接解析");
-      if (unresolvedImageCount > 0) {
-        descParts.push(`检测到 ${unresolvedImageCount} 张引用图片，请手动上传匹配`);
-      }
-      toast({
-        title: `已使用${parseLabel} ${drafts.length} 道题目`,
-        description: descParts.join("。") || undefined,
-      });
-      return true;
-    };
-
-    const uploadFileForBackendRecognize = async (
-      endpoint: string,
-      sourceFormat: "pdf" | "docx",
-      failureLabel: string,
-    ): Promise<QuestionImportDocumentRecognizeResponse> => {
-      const formData = new FormData();
-      formData.append("file", file);
-      const token = localStorage.getItem("access_token");
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: formData,
-      });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(
-          (err as { detail?: string }).detail || `${failureLabel} (${response.status})`,
-        );
-      }
-      const result = (await response.json()) as QuestionImportDocumentRecognizeResponse;
-      setDrafts(result.drafts);
-      setRecognizedSummary(result.summary);
-      setRuleParseLabel(result.mode === "template" ? "标准模板规则解析" : null);
-      if (result.summary.duplicates_removed > 0) {
-        toast({ title: `已自动去除 ${result.summary.duplicates_removed} 道重复题目` });
-      }
-      setSourceEdits(
-        Object.fromEntries(result.drafts.map((draft) => [draft.draft_id, draft.raw_text])),
-      );
-      setSelectedDraftId(result.drafts[0]?.draft_id ?? null);
-      setDocumentPayload({ fileName: file.name, rawText: "", sourceFormat, images: [] });
-      setSourceFileName(file.name);
-      setMode("review");
-      return result;
-    };
-
     try {
-      // PDF files: upload directly to backend for server-side extraction + AI analysis
-      if (file.name.toLowerCase().endsWith(".pdf")) {
-        await uploadFileForBackendRecognize(
-          "/api/questions/import/pdf-recognize",
-          "pdf",
-          "PDF 分析失败",
-        );
-        return;
-      }
-
-      // DOCX files: try backend AI recognition first, fall back to client-side mammoth extraction
-      if (file.name.toLowerCase().endsWith(".docx")) {
-        try {
-          await uploadFileForBackendRecognize(
-            "/api/questions/import/docx-recognize",
-            "docx",
-            "DOCX 智能识别失败",
-          );
-          return;
-        } catch (docxBackendError) {
-          // Fall through to the existing client-side extraction path below.
-          // Surface the reason so the user knows why we're switching paths.
-          const reason =
-            docxBackendError instanceof Error
-              ? docxBackendError.message
-              : "DOCX 智能识别失败";
-          toast({
-            title: "DOCX 智能识别失败，已回退到本地解析",
-            description: reason,
-          });
-        }
-      }
-
-      const extractedPayload = await extractQuestionImportPayload(file);
-      payload = extractedPayload;
-      nextDocumentPayload = {
-        fileName: file.name,
-        rawText: extractedPayload.rawText,
-        sourceFormat: extractedPayload.sourceFormat,
-        images: extractedPayload.images,
-        tables: extractedPayload.tables,
-      };
-
-      // Use client-side parsing when content exceeds limits OR when
-      // the text matches a well-structured format (faster & more reliable than AI)
-      const jsonText = structuredJsonText(extractedPayload.rawText);
-      const isJsonFile = extractedPayload.sourceFormat === "json" || jsonText !== null;
-      const useClientParse =
-        isJsonFile ||
-        exceedsBackendImportLimits(extractedPayload.rawText, extractedPayload.images) ||
-        detectInlineExamFormat(extractedPayload.rawText);
-
-      if (useClientParse) {
-        if (applyClientParse(jsonText ?? extractedPayload.rawText, file.name, nextDocumentPayload, isJsonFile)) {
-          return;
-        }
-        if (exceedsBackendImportLimits(extractedPayload.rawText, extractedPayload.images)) {
-          throw new Error(
-            "内容超过系统处理限制（文本 > 1000000 字符或图片 > 500 张），且未匹配到任何题目格式。请拆分文件后重试。",
-          );
-        }
-        // Fall through to backend recognition if client parse fails
-        // for content within limits
-      }
-
-      const response = await recognizeImportDocument(
-        nextDocumentPayload,
-        "fast",
-      );
-      setDrafts(response.drafts);
-      setRecognizedSummary(response.summary);
-      setRuleParseLabel(response.mode === "template" ? "标准模板规则解析" : null);
-      if (response.summary.duplicates_removed > 0) {
-        toast({
-          title: `已自动去除 ${response.summary.duplicates_removed} 道重复题目`,
-        });
-      }
-      setSourceEdits(
-        Object.fromEntries(
-          response.drafts.map((draft) => [draft.draft_id, draft.raw_text]),
-        ),
-      );
-      setSelectedDraftId(response.drafts[0]?.draft_id ?? null);
-      setDocumentPayload(nextDocumentPayload);
-      setSourceFileName(file.name);
-      setMode("review");
+      const source = await prepareQuestionImport(files);
+      await recognizeSource(source);
+      setDocumentPayload(source);
     } catch (error) {
-      // If backend rejected due to size limits, try client-side template parsing
-      const errorMessage = error instanceof Error ? error.message : "文件解析失败";
-      const isSizeLimitError =
-        /1000000|500 items|too many|too large|过长|过多/i.test(errorMessage);
-      if (
-        isSizeLimitError &&
-        payload &&
-        nextDocumentPayload &&
-        exceedsBackendImportLimits(payload.rawText, payload.images)
-      ) {
-        if (applyClientParse(payload.rawText, file.name, nextDocumentPayload, false)) {
-          return;
-        }
-      }
-      setParseError(errorMessage);
+      setParseError(error instanceof Error ? error.message : "文件识别失败");
       setDrafts([]);
       setRecognizedSummary(null);
       setDocumentPayload(null);
       setSourceEdits({});
       setSelectedDraftId(null);
-      setRuleParseLabel(null);
     } finally {
       setLoading(false);
     }
   };
-
-  const handleFileChange = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    await processImportFile(event.target.files?.[0]);
-    event.target.value = "";
-  };
-
-  const recognizeImportDocument = async (
-    payload: ImportDocumentPayload,
-    analysisMode: "fast" | "ai_full",
-    forceAi = false,
-  ) =>
-    questionApiFetch<QuestionImportDocumentRecognizeResponse>(
-      "/api/questions/import/document-recognize",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          file_name: payload.fileName,
-          raw_text: payload.rawText,
-          source_format: payload.sourceFormat,
-          analysis_mode: analysisMode,
-          // 标准模板文档后端会直接用规则解析；force_ai 用于「AI 重新识别」。
-          force_ai: forceAi,
-          images: payload.images ?? [],
-          tables: payload.tables ?? [],
-        }),
-      },
-    );
 
   const handleAiReRecognize = async () => {
     if (!documentPayload) {
@@ -655,24 +403,7 @@ export function QuestionImportPage() {
     setAiRecognizeOverlay({ status: "loading" });
     setParseError(null);
     try {
-      const response = await recognizeImportDocument(
-        documentPayload,
-        "ai_full",
-        true,
-      );
-      if (response.drafts.length === 0) {
-        throw new Error("AI 未识别到题目，请检查导入文本后重试。");
-      }
-      setDrafts(response.drafts);
-      setRecognizedSummary(response.summary);
-      setRuleParseLabel(null);
-      setSourceEdits(
-        Object.fromEntries(
-          response.drafts.map((draft) => [draft.draft_id, draft.raw_text]),
-        ),
-      );
-      setSelectedDraftId(response.drafts[0]?.draft_id ?? null);
-      setMode("review");
+      const response = await recognizeSource(documentPayload);
       setAiRecognizeOverlay({
         status: "success",
         count: response.summary.total,
@@ -698,12 +429,10 @@ export function QuestionImportPage() {
     setAiRecognizeOverlay({ status: "loading" });
     setParseError(null);
     try {
-      const fileInput = fileInputRef.current;
-      if (!fileInput?.files?.[0]) {
-        throw new Error("未找到原始文件，请重新上传后再试。");
-      }
+      const file = documentPayload.originalFile;
+      if (!file) throw new Error("未找到原始文件，请重新上传后再试。");
       const formData = new FormData();
-      formData.append("file", fileInput.files[0]);
+      formData.append("file", file);
       const token = localStorage.getItem("access_token");
       const response = await fetch(
         "/api/questions/import/document-recognize-visual",
@@ -719,14 +448,7 @@ export function QuestionImportPage() {
       }
       const result =
         (await response.json()) as QuestionImportDocumentRecognizeResponse;
-      setDrafts(result.drafts);
-      setRecognizedSummary(result.summary);
-      setRuleParseLabel(null);
-      setSourceEdits(
-        Object.fromEntries(result.drafts.map((d) => [d.draft_id, d.raw_text])),
-      );
-      setSelectedDraftId(result.drafts[0]?.draft_id ?? null);
-      setMode("review");
+      applyRecognitionResult(result);
       setAiRecognizeOverlay({ status: "success", count: result.summary.total });
       window.setTimeout(() => {
         setAiRecognizeOverlay((current) =>
@@ -1155,18 +877,6 @@ export function QuestionImportPage() {
   const showReviewer = drafts.length > 0 && !loading;
   const showSourceEditor = showReviewer && mode === "source-edit";
 
-  const downloadStandardTemplate = () => {
-    const blob = new Blob([buildStandardImportTemplate()], {
-      type: "text/markdown;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "question-import-template.md";
-    anchor.click();
-    URL.revokeObjectURL(url);
-  };
-
   if (showSourceEditor) {
     return (
       <ImportSourceEditor
@@ -1197,8 +907,9 @@ export function QuestionImportPage() {
                   setDocumentPayload(null);
                   setSourceEdits({});
                   setSelectedDraftId(null);
-                  setSourceFileName("");
                   setRuleParseLabel(null);
+                  setJsonImageWarnings([]);
+                  setParseError(null);
                   return;
                 }
                 if (navState.backTo) {
@@ -1239,7 +950,7 @@ export function QuestionImportPage() {
               </div>
               <p className="text-xs leading-snug text-muted-foreground">
                 {showReviewer
-                  ? `正在处理: ${sourceFileName}`
+                  ? [documentPayload?.fileName, documentPayload?.answerFile?.name].filter(Boolean).join(" · ")
                   : "导入 JSON、Markdown 或文档题目"}
               </p>
             </div>
@@ -1315,7 +1026,7 @@ export function QuestionImportPage() {
                   ) : (
                     <RefreshCw className="mr-2 h-4 w-4" />
                   )}
-                  AI重新识别
+                  重新识别
                 </Button>
 
                 {showDocxQualityWarning ? (
@@ -1441,126 +1152,15 @@ export function QuestionImportPage() {
         </div>
       ) : null}
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {!showReviewer ? (
-          /* Step 1: Upload Interface */
-          <div className="flex flex-1 items-center justify-center p-8 bg-[radial-gradient(#e2e8f0_1px,transparent_1px)] [background-size:24px_24px]">
-            <div className="w-full max-w-2xl space-y-8 animate-in fade-in zoom-in-95 duration-700">
-              <div className="text-center space-y-2">
-                <h2 className="text-base font-bold tracking-tight text-slate-900 uppercase tracking-wider">
-                  开始导入题目
-                </h2>
-                <p className="text-xs leading-snug text-muted-foreground">
-                  建立您的高质量题库资源，支持通过 AI 自动识别文档结构
-                </p>
-              </div>
-
-              <div
-                className={cn(
-                  "relative group flex flex-col items-center justify-center rounded-[48px] border-2 border-dashed transition-all duration-500 min-h-[400px] bg-white shadow-2xl shadow-slate-200/40",
-                  isDragActive
-                    ? "border-primary bg-primary/[0.01] scale-[1.01]"
-                    : "border-slate-100 hover:border-primary/30",
-                )}
-                onDragEnter={(e) => {
-                  e.preventDefault();
-                  setIsDragActive(true);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragActive(true);
-                }}
-                onDragLeave={(e) => {
-                  e.preventDefault();
-                  const nextTarget = e.relatedTarget;
-                  if (
-                    !(nextTarget instanceof Node) ||
-                    !e.currentTarget.contains(nextTarget)
-                  ) {
-                    setIsDragActive(false);
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragActive(false);
-                  void processImportFile(e.dataTransfer.files?.[0]);
-                }}
-              >
-                <input
-                  ref={fileInputRef}
-                  data-testid="question-import-file-input"
-                  className="hidden"
-                  accept=".pdf,.docx,.md,.markdown,.json,.zip"
-                  onChange={(e) => void handleFileChange(e)}
-                  type="file"
-                />
-
-                {loading ? (
-                  <div className="flex flex-col items-center gap-6 animate-in fade-in zoom-in-95">
-                    <div className="relative">
-                      <div className="absolute inset-0 rounded-full bg-primary/20 animate-ping" />
-                      <div className="relative flex h-20 w-20 items-center justify-center rounded-full bg-primary/10 text-primary">
-                        <LoaderCircle size={40} className="animate-spin" />
-                      </div>
-                    </div>
-                    <div className="text-center">
-                      <p className="text-base font-bold text-foreground uppercase tracking-widest">
-                        正在解析文档
-                      </p>
-                      <p className="text-sm leading-snug text-muted-foreground mt-1">
-                        正在分析文件并识别题目...
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center gap-8">
-                    <div className="flex h-24 w-24 items-center justify-center rounded-[32px] bg-slate-50 text-slate-400 group-hover:bg-primary/10 group-hover:text-primary transition-all duration-500 group-hover:rotate-6">
-                      <Upload size={48} strokeWidth={1.5} />
-                    </div>
-                    <div className="text-center px-8">
-                      <p className="text-base font-bold text-slate-900 uppercase tracking-widest mb-2">
-                        拖拽文件到这里，或点击选择
-                      </p>
-                      <p className="text-sm leading-snug text-muted-foreground">
-                        支持 PDF、Word、Markdown、JSON、ZIP（JSON+图片打包），单文件不超过{" "}
-                        {Math.round(MAX_FILE_SIZE_BYTES / 1024 / 1024)}MB
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-3">
-                      <Button
-                        size="lg"
-                        variant="outline"
-                        onClick={downloadStandardTemplate}
-                        className="h-12 rounded-2xl border-slate-200 px-6 text-sm font-bold text-slate-600"
-                      >
-                        <Download className="mr-2 h-4 w-4" />
-                        下载标准模板
-                      </Button>
-                      <Button
-                        size="lg"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="h-12 rounded-2xl px-10 text-sm font-bold shadow-lg shadow-primary/20 hover:scale-105 transition-transform"
-                      >
-                        选择本地文件
-                      </Button>
-                    </div>
-                    <p className="text-xs font-medium text-slate-400">
-                      按标准模板填写并上传，可获得最稳定的识别结果。
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : (
-          /* Step 2: Review Interface */
-          <ImportReviewWorkspace
-            drafts={drafts}
-            onChangeDraft={updateDraft}
-            onDeleteDraft={removeDraft}
-          />
-        )}
-      </main>
+      <DocumentImportWorkspace
+        destination="questions"
+        loading={loading}
+        drafts={drafts}
+        onError={setParseError}
+        onSubmit={processImportFile}
+        onChangeDraft={updateDraft}
+        onDeleteDraft={removeDraft}
+      />
 
       {aiRecognizeOverlay ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 px-6 backdrop-blur-[2px]">

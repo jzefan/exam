@@ -122,6 +122,7 @@ import {
 } from "@/pages/questions/components/create-from-selection-dialog";
 import { PracticePublishMenu } from "./PracticePublishMenu";
 import { SmartPracticeDialog } from "./SmartPracticeDialog";
+import { CourseKnowledgeSkillLinks } from "./CourseKnowledgeSkillLinks";
 import type { QuestionImportJobResponse } from "@/pages/questions/import-types";
 import { isTerminalQuestionImportJobStatus } from "@/pages/questions/question-knowledge-recognition";
 import {
@@ -1955,6 +1956,7 @@ function ExamRows({
   onWholeBankPractice,
   wholeBankPracticeLoading,
   onCreate,
+  onCreateClassroom,
   onExport,
   onExportGradingDetails,
 }: {
@@ -1975,6 +1977,7 @@ function ExamRows({
   onWholeBankPractice?: () => void;
   wholeBankPracticeLoading?: boolean;
   onCreate: () => void;
+  onCreateClassroom: () => void;
   onExport?: (
     exam: TeacherCourseExam,
     format: "docx" | "pdf",
@@ -2018,9 +2021,13 @@ function ExamRows({
             考试考生
           </Button>
         ) : null}
+        {kind === "exam" && canWrite ? (
+          <Button variant="outline" size="sm" onClick={onCreateClassroom}>逐题发布</Button>
+        ) : null}
         {kind === "assignment" && canWrite && onSmartCreate ? (
           <PracticePublishMenu
             onCreate={onCreate}
+            onCreateClassroom={onCreateClassroom}
             onSmartCreate={onSmartCreate}
             onWholeBank={onWholeBankPractice ?? (() => undefined)}
             loading={wholeBankPracticeLoading}
@@ -2116,7 +2123,7 @@ function ExamRows({
           <ExamCard
             key={item.id}
             exam={item}
-            onView={() => navigate(`/exams/${item.id}/view`, { state: backState })}
+            onView={() => navigate(`/exams/${item.id}/${item.classroom_mode ? "classroom" : "view"}`, { state: backState })}
             onAnalysis={() => navigate(`/exams/${item.id}/analysis`, { state: backState })}
             onGrade={
               item.submitted_count > 0 && item.has_gradable_questions
@@ -2132,7 +2139,7 @@ function ExamRows({
                 : undefined
             }
             onGenerateMock={
-              kind === "exam" && onGenerateMock
+              kind === "exam" && !item.classroom_mode && onGenerateMock
                 ? () => onGenerateMock(item)
                 : undefined
             }
@@ -2148,7 +2155,7 @@ function ExamRows({
                 ? (format) => onExportGradingDetails(item, format)
                 : undefined
             }
-            extraBadges={semesterBadge}
+            extraBadges={<>{item.classroom_mode ? <Badge variant="outline">课堂逐题</Badge> : null}{semesterBadge}</>}
             moreActions={archiveMenuItems}
             collapseSecondaryActions
             canManage={canWrite}
@@ -2205,6 +2212,7 @@ function QuestionsTab({
   seedUsage,
   onPublishedExamOrAssignment,
   onCreatePractice,
+  onCreateClassroomPractice,
   onClearAllQuestions,
   onQuestionDeleted,
   onQuestionUpdated,
@@ -2249,6 +2257,7 @@ function QuestionsTab({
   ) => void | Promise<void>;
   /** 「发布练习 → 新建练习」：进入多步向导。 */
   onCreatePractice: () => void;
+  onCreateClassroomPractice: () => void;
   onClearAllQuestions: () => void;
   onQuestionDeleted?: (questionId: string) => void;
   onQuestionUpdated?: () => void;
@@ -2601,6 +2610,7 @@ function QuestionsTab({
             </Button>
             <PracticePublishMenu
               onCreate={onCreatePractice}
+              onCreateClassroom={onCreateClassroomPractice}
               onSmartCreate={() => setSmartPracticeOpen(true)}
               onWholeBank={() => void handlePublishWholeBankPractice()}
               loading={wholeBankPracticeLoading}
@@ -3035,6 +3045,8 @@ function CourseKnowledgeNodeDialog({
   course,
   materials,
   questions,
+  assignments,
+  returnTo,
   canWrite,
   onOpenChange,
   onRename,
@@ -3056,6 +3068,8 @@ function CourseKnowledgeNodeDialog({
   course: TeacherCourseDetail;
   materials: TeacherCourseMaterial[];
   questions: IQuestion[];
+  assignments: TeacherCourseExam[];
+  returnTo: string;
   canWrite: boolean;
   onOpenChange: (open: boolean) => void;
   onRename: (nodeId: string, name: string) => Promise<void>;
@@ -3209,7 +3223,7 @@ function CourseKnowledgeNodeDialog({
                     </Badge>
                   </div>
                   <DialogDescription className="mt-1.5 text-[13px] leading-relaxed">
-                    在课程「{course.name}」下维护这个节点的名称、资料与题目。
+                  {course.name}
                   </DialogDescription>
                 </div>
                 <Button
@@ -3225,7 +3239,7 @@ function CourseKnowledgeNodeDialog({
               </div>
             </DialogHeader>
 
-            <TabsList className="mx-6 mt-[18px] h-auto w-fit gap-0.5 rounded-[11px] border border-border bg-muted/55 p-1">
+            <TabsList className="mx-6 mt-[18px] h-auto w-fit flex-wrap justify-start gap-0.5 rounded-[11px] border border-border bg-muted/55 p-1">
               <TabsTrigger
                 value="profile"
                 className="rounded-lg px-[15px] py-[7px] text-[13.5px] font-medium data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-none"
@@ -3250,10 +3264,17 @@ function CourseKnowledgeNodeDialog({
                   {nodeQuestions.length}
                 </span>
               </TabsTrigger>
+              <TabsTrigger value="assignments" className="gap-1.5 px-[15px] py-[7px] text-[13.5px]">
+                练习
+                <span className="font-sans text-xs font-semibold tabular-nums opacity-80">
+                  {assignments.length}
+                </span>
+              </TabsTrigger>
             </TabsList>
 
             <div className="mt-[18px] min-h-0 flex-1 overflow-y-auto border-t border-border px-6 pb-7 pt-[22px]">
               <TabsContent value="profile" className="mt-0 space-y-[22px]">
+                {node.id !== course.id && <CourseKnowledgeSkillLinks key={node.id} nodeId={node.id} />}
                 <div>
                   <Label
                     htmlFor="course-node-name"
@@ -3692,6 +3713,28 @@ function CourseKnowledgeNodeDialog({
                       );
                     })}
                   </div>
+                )}
+              </TabsContent>
+
+              <TabsContent value="assignments" className="mt-0">
+                {assignments.length > 0 ? (
+                  <ul className="divide-y divide-border overflow-hidden rounded-md border border-border">
+                    {assignments.map((assignment) => (
+                      <li key={assignment.id}>
+                        <Link
+                          to={`/exams/${assignment.id}/view`}
+                          state={{ backTo: returnTo, backLabel: "返回课程知识点", courseId: course.id }}
+                          className="flex items-center gap-2 px-3 py-2.5 text-sm transition-colors hover:bg-muted/60"
+                        >
+                          <span className="min-w-0 flex-1 break-words font-medium text-primary">{assignment.title}</span>
+                          <span className="shrink-0 text-xs text-muted-foreground">{assignment.total_questions} 道题</span>
+                          <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted-foreground">当前学期暂无关联练习</p>
                 )}
               </TabsContent>
 
@@ -6208,6 +6251,12 @@ export function CourseDetailPage() {
   const handleOpenKnowledgeNode = useCallback(
     (nodeId: string) => {
       setSelectedKnowledgeNodeId(nodeId);
+      restoredKnowledgeNodeIdRef.current = nodeId;
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set("node_id", nodeId);
+        return next;
+      }, { replace: true });
       if (!id) return;
       void loadQuestions();
       void listCourseMaterials(id)
@@ -6222,7 +6271,7 @@ export function CourseDetailPage() {
           });
         });
     },
-    [id, loadQuestions, toast],
+    [id, loadQuestions, setSearchParams, toast],
   );
 
   const handleDeleteMaterial = useCallback(async () => {
@@ -6847,6 +6896,21 @@ export function CourseDetailPage() {
       semesterStudentOptions,
     ],
   );
+
+  const goCreateClassroom = (category: "exam" | "practice") => {
+    const targetTab = category === "exam" ? "exams" : "assignments";
+    navigate("/exams/classroom/create", { state: {
+      backTo: courseUrlWithTab(targetTab),
+      backLabel: "返回课程详情",
+      category,
+      courseKpId: id,
+      courseName: course?.name,
+      courseSemesterId: semesterFilter,
+      defaultClassIds: selectedSemester?.class_ids,
+      courseSemesters: semesterStudentOptions,
+      defaultBankName: courseQuestionBankName(course?.name),
+    } });
+  };
 
   const handlePublishAssignmentForKnowledgeNode = useCallback(
     (node: CourseKnowledgeNode) => {
@@ -8053,6 +8117,7 @@ export function CourseDetailPage() {
                     onClose={(exam) => setExamToClose(exam)}
                     onDelete={(exam) => setExamToDelete(exam)}
                     onGenerateMock={openMockExamDialog}
+                    onCreateClassroom={() => goCreateClassroom("exam")}
                     onCreate={() =>
                         goCreateExamOrAssignment("exam", {
                           mainKnowledgePointId: tree?.id,
@@ -8103,6 +8168,7 @@ export function CourseDetailPage() {
                       onClose={(exam) => setExamToClose(exam)}
                       onDelete={(exam) => setExamToDelete(exam)}
                       onSmartCreate={() => setSmartAssignmentOpen(true)}
+                      onCreateClassroom={() => goCreateClassroom("practice")}
                       onWholeBankPractice={() =>
                         void handlePublishAssignmentWholeBank()
                       }
@@ -8159,6 +8225,7 @@ export function CourseDetailPage() {
                           defaultBankName: courseQuestionBankName(course?.name),
                         })
                       }
+                      onCreateClassroomPractice={() => goCreateClassroom("practice")}
                       page={questionPage}
                       onPageChange={applyQuestionPage}
                       pageSize={questionPageSize}
@@ -8559,9 +8626,17 @@ export function CourseDetailPage() {
           course={course}
           materials={materials}
           questions={questions}
+          assignments={selectedKnowledgeNodeId ? (assignmentLinksByNodeId[selectedKnowledgeNodeId] ?? []) : []}
+          returnTo={courseUrlWithTab("knowledge", { node_id: selectedKnowledgeNodeId })}
           canWrite={Boolean(course.is_owner) && course.can_write}
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) setSelectedKnowledgeNodeId(null);
+            if (nextOpen) return;
+            setSelectedKnowledgeNodeId(null);
+            setSearchParams((current) => {
+              const next = new URLSearchParams(current);
+              next.delete("node_id");
+              return next;
+            }, { replace: true });
           }}
           onRename={handleRenameKnowledgeNode}
           onAddLink={handleAddNodeMaterialLink}

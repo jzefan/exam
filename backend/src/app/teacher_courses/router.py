@@ -886,6 +886,7 @@ async def _list_course_exams(
             TeacherCourseExam(
                 id=exam.id,
                 category=exam.category,
+                classroom_mode=exam.classroom_mode,
                 course_kp_id=exam.course_kp_id,
                 title=exam.title,
                 description=exam.description,

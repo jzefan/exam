@@ -23,7 +23,7 @@ import {
   AlertDialogDescription,
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
-import { canStudentRetakeExam, getEffectiveStudentExamStatus } from "./utils";
+import { canStudentRetakeExam, getEffectiveStudentExamStatus, studentExamTakeHref } from "./utils";
 import { getStudentDateLocale, getStudentLocale, tStudent } from "./i18n";
 import { StudentPendingExamCard } from "./components/student-pending-exam-card";
 
@@ -36,6 +36,7 @@ type TabKey = "pending" | "completed";
 
 interface IMyExam {
   id: string;
+  classroom_mode?: boolean;
   title: string;
   description: string | null;
   status: ExamStatus;
@@ -50,6 +51,7 @@ interface IMyExam {
   total_questions: number;
   score: number | null;
   grading_status?: "pending_ai" | "ai_scored" | "reviewed" | null;
+  grading_waiting?: boolean;
   participated: boolean;
   submitted_at: string | null;
   created_by_name?: string | null;
@@ -144,7 +146,9 @@ function CompletedExamRow({
   const passed = (exam.score ?? 0) / exam.total_score >= 0.6;
   const gradingStatus = exam.grading_status ?? "reviewed";
   const statusLabel =
-    gradingStatus === "pending_ai"
+    exam.grading_waiting && gradingStatus !== "pending_ai"
+      ? "待教师评分"
+      : gradingStatus === "pending_ai"
       ? "待AI评分"
       : gradingStatus === "ai_scored"
         ? "AI已评分"
@@ -211,6 +215,7 @@ export function MyExams() {
     resource: "exams",
     pagination: { currentPage: 1, pageSize: 200 },
     sorters: [{ field: "start_time", order: "desc" }],
+    queryOptions: { refetchInterval: 10000 },
   });
 
   const exams = query.data?.data ?? [];
@@ -288,7 +293,8 @@ export function MyExams() {
                     durationMinutes={exam.duration_minutes}
                     createdByName={exam.created_by_name}
                     status="ongoing"
-                    onAction={() => navigate(`/my-exams/${exam.id}/take`)}
+                    classroomMode={exam.classroom_mode}
+                    onAction={() => navigate(studentExamTakeHref(exam))}
                   />
                 ))}
                 {upcomingExamsForMobile.map((exam) => (
@@ -300,7 +306,8 @@ export function MyExams() {
                     durationMinutes={exam.duration_minutes}
                     createdByName={exam.created_by_name}
                     status="upcoming"
-                    onAction={() => navigate(`/my-exams/${exam.id}/take`)}
+                    classroomMode={exam.classroom_mode}
+                    onAction={() => navigate(studentExamTakeHref(exam))}
                   />
                 ))}
               </>
@@ -327,6 +334,8 @@ export function MyExams() {
                     <div className="flex shrink-0 items-center gap-2">
                       {exam.score !== null ? (
                         <span className="text-sm font-bold text-primary">{exam.score} 分</span>
+                      ) : exam.grading_waiting ? (
+                        <span className="text-xs text-muted-foreground">待教师评分</span>
                       ) : null}
                       {exam.canRetake ? (
                         <Button
@@ -413,8 +422,9 @@ export function MyExams() {
                   durationMinutes={e.duration_minutes}
                   createdByName={e.created_by_name}
                   status="ongoing"
-                  actionLabel={tStudent("my_exams_enter_exam", undefined, locale)}
-                  onAction={() => setNoticeExam(e)}
+                  classroomMode={e.classroom_mode}
+                  actionLabel={e.classroom_mode ? undefined : tStudent("my_exams_enter_exam", undefined, locale)}
+                  onAction={() => e.classroom_mode ? navigate(studentExamTakeHref(e)) : setNoticeExam(e)}
                 />
               ))}
               {upcomingExams.length > 0 && (
@@ -451,7 +461,7 @@ export function MyExams() {
       <ExamNoticeDialog
         exam={noticeExam}
         open={noticeExam !== null}
-        onConfirm={() => { navigate(`/my-exams/${noticeExam!.id}/take`); setNoticeExam(null); }}
+        onConfirm={() => { navigate(studentExamTakeHref(noticeExam!)); setNoticeExam(null); }}
         onCancel={() => setNoticeExam(null)}
       />
     </div>

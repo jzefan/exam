@@ -85,6 +85,11 @@ async def test_list_questions_can_filter_by_knowledge_point(admin_client, db_ses
     refreshed = await db_session.execute(select(Question).where(Question.id == matched.id))
     assert refreshed.scalar_one().title == "事务隔离"
 
+    response = await admin_client.get("/api/questions", params={"id_in": f"{matched.id},{unmatched.id}"})
+    assert response.status_code == 200
+    assert response.headers["X-Total-Count"] == "2"
+    assert {item["id"] for item in response.json()} == {str(matched.id), str(unmatched.id)}
+
 
 @pytest.mark.asyncio
 async def test_list_questions_filter_by_parent_knowledge_point_includes_descendants(admin_client, db_session) -> None:

@@ -626,11 +626,27 @@ export function isMissingAnswerIssue(issue: string): boolean {
 }
 
 export function getBlockingImportIssues(draft: QuestionImportDraft): string[] {
-  return draft.issues.filter((issue) => !isMissingAnswerIssue(issue));
+  const issues = draft.issues.filter((issue) => !isMissingAnswerIssue(issue));
+  if (draft.segment_source === "ai_paired" && draft.type === "code" && !draft.answer_text?.trim()) {
+    issues.push("编程题需要参考代码");
+  }
+  return issues;
 }
 
 export function hasBlockingImportIssues(draft: QuestionImportDraft): boolean {
   return getBlockingImportIssues(draft).length > 0;
+}
+
+export function buildImportDraftAnswer(draft: QuestionImportDraft) {
+  const images = draft.answer_images ?? [];
+  const html = draft.answer_html || (
+    images.length > 0 ? buildImportContentHtml(draft.answer_text ?? "", images) : undefined
+  );
+  return {
+    ...buildAnswerPayload(draft.type, draft.answer_text, draft.content_text),
+    ...(html ? { html } : {}),
+    ...(images.length > 0 ? { images } : {}),
+  };
 }
 
 export function buildImportableQuestions(drafts: QuestionImportDraft[], questionBankId: string | null) {
@@ -642,12 +658,7 @@ export function buildImportableQuestions(drafts: QuestionImportDraft[], question
       const clampedDifficulty = Math.min(5, Math.max(1, Math.round(draft.difficulty || 3)));
       const contentHtml =
         draft.content_html ?? buildImportContentHtml(draft.content_text, draft.images ?? []);
-      const answer = draft.answer_html
-        ? {
-            ...buildAnswerPayload(draft.type, draft.answer_text, draft.content_text),
-            html: draft.answer_html,
-          }
-        : buildAnswerPayload(draft.type, draft.answer_text, draft.content_text);
+      const answer = buildImportDraftAnswer(draft);
       return {
         type: draft.type,
         title,
@@ -731,7 +742,7 @@ function renderMarkdownTable(rowLines: string[]): string {
   return `<table>${thead}${tbody}</table>`;
 }
 
-export function importTextToHtml(contentText: string): string {
+function importProseToHtml(contentText: string): string {
   const lines = contentText
     .split(/\n+/)
     .map((line) => line.trim())
@@ -753,10 +764,40 @@ export function importTextToHtml(contentText: string): string {
     if (/^<img\s/i.test(line)) {
       parts.push(line);
     } else {
-      parts.push(`<p>${escapeHtml(line)}</p>`);
+      let html = "";
+      let cursor = 0;
+      for (const match of line.matchAll(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g)) {
+        html += escapeHtml(line.slice(cursor, match.index));
+        html += `<code class="question-inline-code">${escapeHtml(match[2])}</code>`;
+        cursor = match.index + match[0].length;
+      }
+      parts.push(`<p>${html}${escapeHtml(line.slice(cursor))}</p>`);
     }
     index += 1;
   }
+  return parts.join("");
+}
+
+export function importTextToHtml(contentText: string): string {
+  const text = contentText.replace(/\r\n?/g, "\n");
+  const parts: string[] = [];
+  let cursor = 0;
+  let opening: RegExpMatchArray | undefined;
+  for (const marker of text.matchAll(/^[ \t]*(`{3,}|~{3,})([^\n]*)$/gm)) {
+    if (!opening) {
+      opening = marker;
+    } else if (marker[1].startsWith(opening[1]) && !marker[2].trim()) {
+      parts.push(importProseToHtml(text.slice(cursor, opening.index)));
+      const language = opening[2].trim().split(/\s+/, 1)[0].toLowerCase();
+      const languageClass = /^[\w+.-]+$/.test(language) ? ` class="language-${language}"` : "";
+      const codeStart = (opening.index ?? 0) + opening[0].length + 1;
+      const code = text.slice(codeStart, marker.index).replace(/\n$/, "");
+      parts.push(`<pre><code${languageClass}>${escapeHtml(code)}</code></pre>`);
+      opening = undefined;
+      cursor = marker.index + marker[0].length;
+    }
+  }
+  parts.push(importProseToHtml(text.slice(cursor)));
   return parts.join("");
 }
 
@@ -889,6 +930,7 @@ export function getQuestionTypeLabel(type: QuestionType): string {
 export function getImportModeLabel(mode: ImportRecognitionMode | null): string {
   if (mode === "template") return "模板导入";
   if (mode === "smart") return "智能识别";
+  if (mode === "visual") return "页面视觉识别";
   return "未识别";
 }
 

@@ -70,6 +70,44 @@ describe("recognizePaperPayload", () => {
     expect(PAPER_IMPORT_MAX_FILE_SIZE_BYTES).toBe(40 * 1024 * 1024);
   });
 
+  it("sends the paper and answer originals together as an explicit pair", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makePaperResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const paper = new File(["试卷"], "paper.md");
+    const answers = new File(["答案"], "answers.pdf");
+    const payload: ImportDocumentPayload = {
+      fileName: paper.name,
+      rawText: "试卷",
+      sourceFormat: "md",
+      images: [],
+      originalFile: paper,
+    };
+
+    await recognizePaperPayload(payload, { answerFile: answers, rootKnowledgePointId: "course-kp-1" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/papers/import/recognize-file");
+    const form = fetchMock.mock.calls[0][1].body as FormData;
+    expect((form.get("file") as File).name).toBe(paper.name);
+    expect((form.get("answer_file") as File).name).toBe(answers.name);
+    expect(form.get("root_knowledge_point_id")).toBe("course-kp-1");
+  });
+
+  it("surfaces paired recognition errors without falling back to paper-only recognition", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ detail: "参考答案识别失败" }), { status: 503 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const payload = await extractPaperImportPayload(makeDocxFile());
+
+    await expect(
+      recognizePaperPayload(payload, { answerFile: new File(["答案"], "answers.md") }),
+    ).rejects.toThrow("参考答案识别失败");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(extractQuestionImportPayloadMock).not.toHaveBeenCalled();
+  });
+
   it("defers DOCX parsing to the backend instead of loading the client-side parser", async () => {
     const file = makeDocxFile();
 
@@ -92,6 +130,28 @@ describe("recognizePaperPayload", () => {
     const formData = (fetchMock.mock.calls[0][1] as RequestInit).body as FormData;
     expect((formData.get("file") as File).name).toBe("sql-paper.docx");
     expect(formData.get("root_knowledge_point_id")).toBe("course-kp-1");
+  });
+
+  it("uploads the original JSON file and returns the paper metadata", async () => {
+    const file = new File(['{"title":"计算机基础试卷","questions":[]}'], "paper.JSON");
+    const fetchMock = vi.fn().mockResolvedValue(
+      makePaperResponse({ mode: "template", title: "计算机基础试卷", description: "课堂测验" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const payload = await extractPaperImportPayload(file);
+    const result = await recognizePaperPayload(payload, { rootKnowledgePointId: "course-kp-1" });
+
+    expect(payload.sourceFormat).toBe("json");
+    expect(extractQuestionImportPayloadMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/papers/import/recognize-file");
+    const formData = (fetchMock.mock.calls[0][1] as RequestInit).body as FormData;
+    expect((formData.get("file") as File).name).toBe("paper.JSON");
+    expect(formData.get("root_knowledge_point_id")).toBe("course-kp-1");
+    expect(formData.has("prompt")).toBe(false);
+    expect(result.title).toBe("计算机基础试卷");
+    expect(result.description).toBe("课堂测验");
   });
 
   it("falls back to client-side DOCX parsing when stable recognition fails", async () => {

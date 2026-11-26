@@ -91,6 +91,9 @@ const ExamStudentsPage = lazyNamed(() => import("./pages/exams/students"), "Exam
 const StudentAnswerPage = lazyNamed(() => import("./pages/exams/student-answer"), "StudentAnswerPage");
 const ExamAnalysisPage = lazyNamed(() => import("./pages/exams/analysis"), "ExamAnalysisPage");
 const ExamPaperViewPage = lazyNamed(() => import("./pages/exams/view"), "ExamPaperViewPage");
+const ClassroomCreatePage = lazyNamed(() => import("./pages/exams/classroom"), "ClassroomCreatePage");
+const ClassroomTeacherPage = lazyNamed(() => import("./pages/exams/classroom"), "ClassroomTeacherPage");
+const ClassroomStudentPage = lazyNamed(() => import("./pages/student/classroom"), "ClassroomStudentPage");
 const PaperListPage = lazyNamed(() => import("./pages/papers/list"), "PaperListPage");
 const PaperDetailPage = lazyNamed(() => import("./pages/papers/detail"), "PaperDetailPage");
 const PaperImportPage = lazyNamed(() => import("./pages/papers/import"), "PaperImportPage");
@@ -103,6 +106,7 @@ const PaperKnowledgeCoveragePage = lazyNamed(
   "PaperKnowledgeCoveragePage",
 );
 const ExamTaking = lazyNamed(() => import("./pages/student/exam-taking"), "ExamTaking");
+const NetLabPage = lazyNamed(() => import("./pages/netlab"), "NetLabPage");
 const EditorPage = lazyNamed(() => import("./pages/job-models/editor"), "EditorPage");
 const JobModelGraphWorkspace = lazyNamed(
   () => import("./pages/job-models/graph-workspace"),
@@ -260,6 +264,8 @@ function App() {
                   <Route path="/exams/practice/create" element={<PracticeCreate />} />
                   <Route path="/exams/practice/edit/:id" element={<PracticeCreate />} />
                   <Route path="/exams/:id/view" element={<ExamPaperViewPage />} />
+                  <Route path="/exams/classroom/create" element={<ClassroomCreatePage />} />
+                  <Route path="/exams/:id/classroom" element={<ClassroomTeacherPage />} />
                   <Route path="/exams/:id/analysis" element={<ExamAnalysisPage />} />
                   <Route path="/exams/edit/:id" element={<ExamEdit />} />
                   <Route path="/exams/students" element={<ExamStudentsPage />} />
@@ -299,6 +305,7 @@ function App() {
                     <Route element={<StudentLayout />}>
                       <Route path="/student" element={<StudentDashboard />} />
                       <Route path="/my-exams" element={<MyExams />} />
+                      <Route path="/my-exams/:id/classroom" element={<ClassroomStudentPage />} />
                       <Route path="/my-exams/:id/result" element={<ExamResultPage />} />
                       <Route path="/wrong-answers" element={<WrongAnswers />} />
                       <Route path="/wrong-answers/exam/:examId" element={<WrongAnswerExamPage />} />
@@ -336,6 +343,8 @@ function App() {
                       <Route path="practice/create" element={<PracticeCreate />} />
                       <Route path="practice/edit/:id" element={<PracticeCreate />} />
                       <Route path=":id/view" element={<ExamPaperViewPage />} />
+                      <Route path="classroom/create" element={<ClassroomCreatePage />} />
+                      <Route path=":id/classroom" element={<ClassroomTeacherPage />} />
                       <Route path=":id/analysis" element={<ExamAnalysisPage />} />
                       <Route path="edit/:id" element={<ExamEdit />} />
                       <Route path="students" element={<ExamStudentsPage />} />
@@ -349,6 +358,7 @@ function App() {
                     </Route>
                     <Route path="/courses">
                       <Route index element={<CourseListPage />} />
+                      <Route path="job-graph" element={<JobModelGraphWorkspace />} />
                       <Route path=":id" element={<CourseDetailPage />} />
                       <Route path=":id/papers/create" element={<CoursePaperCreatePage />} />
                       <Route path=":id/question-skills" element={<QuestionGenTemplatesPage />} />
@@ -410,6 +420,17 @@ function App() {
                   }
                 >
                   <Route path="/my-exams/:id/take" element={<ExamTaking />} />
+                </Route>
+
+                {/* Independent NetLab training module — full-screen, accessible to students & teachers */}
+                <Route
+                  element={
+                    <Authenticated key="netlab-auth" fallback={<CatchAllNavigate to="/login" />}>
+                      <StudentForcePasswordGuard />
+                    </Authenticated>
+                  }
+                >
+                  <Route path="/netlab" element={<NetLabPage />} />
                 </Route>
 
                 <Route

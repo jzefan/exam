@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { render, screen } from "@/test/test-utils";
 
-import { QuestionEdit } from "./edit";
+import { QuestionEdit, QuestionEditFormContent } from "./edit";
 
 function renderQuestionEdit() {
   return render(
@@ -195,6 +195,34 @@ describe("QuestionEdit", () => {
     );
   });
 
+  it("switches the type of an empty new question immediately and confirms after an answer is entered", async () => {
+    const user = userEvent.setup();
+    const existing = useOneMock().query.data.data;
+    render(<QuestionEditFormContent
+      question={{ ...existing, type: "true_false", title: "", content: { text: "" }, answer: { correct: true } }}
+      isNewQuestion
+      banks={[]}
+      allTags={[]}
+      knowledgePoints={[]}
+      onSubmit={vi.fn()}
+      onCancel={vi.fn()}
+      showQuestionBankAndTags={false}
+    />);
+
+    const typeSelect = screen.getAllByRole("combobox")[0];
+    await user.selectOptions(typeSelect, "short_answer");
+    expect(typeSelect).toHaveValue("short_answer");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.queryByText("题型已调整")).not.toBeInTheDocument();
+    const answer = screen.getByRole("textbox", { name: "每行一个答案要点，可插入图片..." });
+    expect(answer).toHaveValue("");
+
+    await user.type(answer, "保留这一行答案");
+    await user.selectOptions(typeSelect, "true_false");
+    expect(screen.getByRole("alertdialog", { name: "确认修改题型？" })).toBeInTheDocument();
+    expect(typeSelect).toHaveValue("short_answer");
+  });
+
   it("shows lock banner and disables structure editing when question is in use", () => {
     useOneMock.mockReturnValue({
       query: {
@@ -233,7 +261,7 @@ describe("QuestionEdit", () => {
     renderQuestionEdit();
 
     expect(screen.getByText("题目内容已锁定")).toBeInTheDocument();
-    expect(screen.getByText(/系统会自动重新评分受影响的已提交答卷/)).toBeInTheDocument();
+    expect(screen.getByText(/系统将自动重判相关答卷/)).toBeInTheDocument();
     expect(screen.getByDisplayValue("10")).toBeDisabled();
   });
 });

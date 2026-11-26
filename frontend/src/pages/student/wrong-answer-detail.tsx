@@ -12,9 +12,9 @@ import {
   getStudentAnswerCodeLanguage,
   inferStudentAnswerLanguage,
   renderAnswerAsCode,
-  renderAnswerSummary,
   renderStandardAnswer,
 } from "./utils";
+import { SubmittedAnswer } from "./components/submitted-answer";
 import { getStudentLocale, getStudentQuestionTypeLabel, tStudent } from "./i18n";
 import { SelectionAIExplain } from "./components/selection-ai-explain";
 
@@ -171,23 +171,21 @@ export function WrongAnswerDetailPage() {
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-[#ebe3f4] bg-white/90 p-6">
           <h2 className="text-[16px] font-semibold">{tStudent("wrong_detail_your_answer", undefined, locale)}</h2>
-          {shouldRenderStudentCode ? (
-            <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
-              <div className="mb-2 text-[12px] capitalize text-muted-foreground">
-                {studentCodeLanguage ?? "code"}
+          <SubmittedAnswer answer={item.student_answer} className="mt-3 text-[14px] leading-6 text-muted-foreground">
+            {shouldRenderStudentCode ? (
+              <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
+                <div className="mb-2 text-[12px] capitalize text-muted-foreground">
+                  {studentCodeLanguage ?? "code"}
+                </div>
+                <CodeBlock code={studentCode} language={studentCodeLanguage} />
               </div>
-              <CodeBlock code={studentCode} language={studentCodeLanguage} />
-            </div>
-          ) : isSqlAnswer ? (
-            <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
-              <div className="mb-2 text-[12px] text-muted-foreground">SQL</div>
-              <CodeBlock code={studentCode} language="sql" />
-            </div>
-          ) : (
-            <p className="mt-3 text-[14px] leading-6 text-muted-foreground">
-              <LatexText>{renderAnswerSummary(item.student_answer)}</LatexText>
-            </p>
-          )}
+            ) : isSqlAnswer ? (
+              <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
+                <div className="mb-2 text-[12px] text-muted-foreground">SQL</div>
+                <CodeBlock code={studentCode} language="sql" />
+              </div>
+            ) : null}
+          </SubmittedAnswer>
         </section>
 
         <section className="rounded-2xl border border-[#ebe3f4] bg-white/90 p-6">

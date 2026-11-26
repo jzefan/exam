@@ -1,0 +1,43 @@
+{
+  "title": "计算机基础试卷",
+  "description": "数据与程序设计基础",
+  "questions": [
+    {
+      "type": "单选题",
+      "content_text": "1 KiB 等于多少字节？",
+      "options": { "A": "1000", "B": "1024", "C": "2048" },
+      "answer": "B",
+      "analysis": "按二进制单位计算，1 KiB 等于 2 的 10 次方个字节。",
+      "difficulty": 1
+    },
+    {
+      "type": "多选题",
+      "content_text": "以下哪些是 Python 的内置容器类型？",
+      "options": { "A": "list", "B": "dict", "C": "DataFrame" },
+      "answer": ["A", "B"],
+      "analysis": "list 和 dict 是内置类型，DataFrame 由第三方库提供。",
+      "difficulty": 2
+    },
+    {
+      "type": "判断题",
+      "content_text": "Python 的字符串可以原地修改。",
+      "answer": false,
+      "analysis": "字符串是不可变对象。",
+      "difficulty": 2
+    },
+    {
+      "type": "填空题",
+      "content_text": "二进制使用数字 ___ 和 ___。",
+      "answer": ["0", "1"],
+      "analysis": "二进制只有两个数码。",
+      "difficulty": 1
+    },
+    {
+      "type": "简答题",
+      "content_text": "列表和元组在可变性上有什么区别？",
+      "answer": "列表可以修改，元组不能修改其元素。",
+      "analysis": "列表是可变序列，元组是不可变序列。",
+      "difficulty": 3
+    }
+  ]
+}

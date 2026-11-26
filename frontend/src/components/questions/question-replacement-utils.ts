@@ -150,29 +150,37 @@ ${extra ? `- 教师补充要求：${extra}` : ""}
 ${content}`.trim();
 }
 
-export async function streamGenerateReplacementQuestion({
-  question,
+export async function streamGenerateSingleQuestion({
+  type,
+  difficulty,
   knowledgePointIds,
+  courseName,
   examTitle,
   prompt,
+  signal,
 }: {
-  question: IQuestion;
+  type: string;
+  difficulty: number;
   knowledgePointIds: string[];
+  courseName?: string;
   examTitle?: string;
   prompt: string;
+  signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
   const token = localStorage.getItem("access_token");
   const response = await fetch("/api/questions/ai-generate/stream", {
     method: "POST",
+    signal,
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({
       total_count: 1,
-      difficulty: question.difficulty,
-      type_distribution: { [question.type]: 1 },
+      difficulty,
+      type_distribution: { [type]: 1 },
       knowledge_point_ids: knowledgePointIds,
+      course_name: courseName?.trim() || undefined,
       exam_title: examTitle?.trim() || undefined,
       prompt,
       model: "deepseek",
@@ -212,6 +220,21 @@ export async function streamGenerateReplacementQuestion({
     throw new Error("AI 未返回题目数据");
   }
   return generated;
+}
+
+export function streamGenerateReplacementQuestion(params: {
+  question: IQuestion;
+  knowledgePointIds: string[];
+  examTitle?: string;
+  prompt: string;
+}) {
+  return streamGenerateSingleQuestion({
+    type: params.question.type,
+    difficulty: params.question.difficulty,
+    knowledgePointIds: params.knowledgePointIds,
+    examTitle: params.examTitle,
+    prompt: params.prompt,
+  });
 }
 
 export function buildQuestionReplacementPreviewQuestion({

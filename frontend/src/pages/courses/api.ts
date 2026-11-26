@@ -85,6 +85,7 @@ export interface TeacherCourseExamKnowledgePoint {
 export interface TeacherCourseExam {
   id: string;
   category: "exam" | "practice" | string;
+  classroom_mode?: boolean;
   course_kp_id: string | null;
   title: string;
   description: string | null;

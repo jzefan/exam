@@ -3,7 +3,7 @@ import { render, screen } from "@/test/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { QuestionRenderer } from "./question-renderer";
 
-vi.mock("@monaco-editor/react", () => ({
+vi.mock("./exam-code-editor", () => ({
   default: ({ value }: { value?: string }) => (
     <div data-testid="monaco-editor">{value ?? ""}</div>
   ),

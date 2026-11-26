@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, Column, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Table, Text, UniqueConstraint, Uuid
+from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Table, Text, UniqueConstraint, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -101,6 +101,7 @@ class Question(OwnerMixin, BaseModel):
     usage_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id"), nullable=False)
     question_bank_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("question_banks.id"), nullable=True)
+    exam_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
     creator: Mapped["User"] = relationship("User", foreign_keys=[created_by])  # type: ignore[name-defined]
     question_bank: Mapped["QuestionBank | None"] = relationship(back_populates="questions")

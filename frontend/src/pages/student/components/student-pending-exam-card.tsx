@@ -12,6 +12,7 @@ interface StudentPendingExamCardProps {
   startTime: string | null;
   endTime: string | null;
   durationMinutes: number;
+  classroomMode?: boolean;
   createdByName?: string | null;
   status: PendingExamStatus;
   actionLabel?: string;
@@ -40,6 +41,7 @@ export function StudentPendingExamCard({
   startTime,
   endTime,
   durationMinutes,
+  classroomMode = false,
   createdByName,
   status,
   actionLabel,
@@ -69,10 +71,10 @@ export function StudentPendingExamCard({
             <Clock size={14} className="opacity-50" />
             {formatTimeRange(startTime, endTime)}
           </span>
-          <span className="flex items-center gap-1.5">
+          {classroomMode ? <span>课堂逐题</span> : <span className="flex items-center gap-1.5">
             <Timer size={14} className="opacity-50" />
             {tStudent("dashboard_minutes", { minutes: durationMinutes }, locale)}
-          </span>
+          </span>}
         </div>
       </div>
 
@@ -88,7 +90,7 @@ export function StudentPendingExamCard({
         {isOngoing ? (
           <>
             <Play data-icon="inline-start" />
-            {actionLabel ?? tStudent("dashboard_enter_exam", undefined, locale)}
+            {actionLabel ?? (classroomMode ? "进入课堂活动" : tStudent("dashboard_enter_exam", undefined, locale))}
           </>
         ) : (
           tStudent("dashboard_exam_not_started", undefined, locale)

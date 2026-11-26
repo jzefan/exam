@@ -38,12 +38,17 @@ def course_read_filter(user_id: uuid.UUID | None):
     )
 
 
-def course_nodes(user_id: uuid.UUID | None = None, *, course_id: uuid.UUID | None = None):
+def course_nodes(
+    user_id: uuid.UUID | None = None,
+    *,
+    course_id: uuid.UUID | None = None,
+    include_all: bool = False,
+):
     """Visible roots and descendants, carrying the root's ownership and name."""
     conditions = [KnowledgePoint.parent_id.is_(None), KnowledgePoint.deleted_at.is_(None)]
     if course_id is not None:
         conditions.append(KnowledgePoint.id == course_id)
-    else:
+    elif not include_all:
         conditions.append(course_read_filter(user_id))
     tree = (
         select(
@@ -135,7 +140,7 @@ def question_read_filter(user_id: uuid.UUID):
         )
         .correlate(Question)
     )
-    return or_(Question.owner_id == user_id, platform_bank, base_question)
+    return and_(Question.exam_only.is_(False), or_(Question.owner_id == user_id, platform_bank, base_question))
 
 
 def paper_read_filter(user_id: uuid.UUID):

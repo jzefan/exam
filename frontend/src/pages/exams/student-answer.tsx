@@ -12,9 +12,9 @@ import {
   getStudentAnswerCodeLanguage,
   inferStudentAnswerLanguage,
   renderAnswerAsCode,
-  renderAnswerSummary,
   renderStandardAnswer,
 } from "@/pages/student/utils";
+import { SubmittedAnswer } from "@/pages/student/components/submitted-answer";
 import { getStudentQuestionTypeLabel } from "@/pages/student/i18n";
 import type { IExamResult, IExamStudent } from "@/types";
 import { cn } from "@/lib/utils";
@@ -492,27 +492,23 @@ export function StudentAnswerPage() {
               <p className="text-[14px] font-medium text-foreground">
                 学生答案
               </p>
-              {shouldRenderStudentCode ? (
-                <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
-                  <div className="mb-2 text-[12px] capitalize text-muted-foreground">
-                    {studentCodeLanguage ?? "code"}
+              <SubmittedAnswer answer={question.answer_content} className="mt-2 text-[14px] leading-6 text-muted-foreground">
+                {shouldRenderStudentCode ? (
+                  <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
+                    <div className="mb-2 text-[12px] capitalize text-muted-foreground">
+                      {studentCodeLanguage ?? "code"}
+                    </div>
+                    <CodeBlock code={studentCode} language={studentCodeLanguage} />
                   </div>
-                  <CodeBlock code={studentCode} language={studentCodeLanguage} />
-                </div>
-              ) : isSql ? (
-                <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
-                  <div className="mb-2 text-[12px] text-muted-foreground">
-                    SQL
+                ) : isSql ? (
+                  <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-muted/10 p-3">
+                    <div className="mb-2 text-[12px] text-muted-foreground">
+                      SQL
+                    </div>
+                    <CodeBlock code={studentCode} language="sql" />
                   </div>
-                  <CodeBlock code={studentCode} language="sql" />
-                </div>
-              ) : (
-                <p className="mt-2 text-[14px] leading-6 text-muted-foreground">
-                  <LatexText>
-                    {renderAnswerSummary(question.answer_content)}
-                  </LatexText>
-                </p>
-              )}
+                ) : null}
+              </SubmittedAnswer>
             </div>
 
             <div className="rounded-xl bg-muted/35 p-4">

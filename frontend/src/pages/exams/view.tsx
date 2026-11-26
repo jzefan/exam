@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useGetIdentity, useList, useOne, useUpdate } from "@refinedev/core";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ChevronDown,
   Edit3,
@@ -1155,6 +1155,15 @@ export function ExamPaperViewPage() {
   };
 
   const handleRemoveQuestion = (questionId: string) => {
+    if (questionItems.length === 1) {
+      toast({
+        title: `${categoryLabel}至少保留一道题目`,
+        description: "请先添加新题，再移除这道题。",
+        variant: "destructive",
+      });
+      return;
+    }
+
     const confirmed = window.confirm(
       "确认从当前考试中移除这道题吗？题库中的题目不会被删除。",
     );
@@ -1407,6 +1416,10 @@ export function ExamPaperViewPage() {
     questionItems,
     savingTarget,
   ]);
+
+  if (exam?.classroom_mode) {
+    return <Navigate to={`/exams/${id}/classroom`} state={location.state} replace />;
+  }
 
   if (
     query.isLoading ||

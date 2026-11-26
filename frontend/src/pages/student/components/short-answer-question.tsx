@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import Editor from "@monaco-editor/react";
 import { Database, Lightbulb } from "lucide-react";
 
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
@@ -8,12 +7,15 @@ import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import type { IExamQuestionForStudent } from "@/types";
 
+import { AnswerAttachments, type ClassroomAttachments } from "./answer-attachments";
 import { ExamClipboardLock } from "./exam-clipboard-lock";
+import ExamCodeEditor from "./exam-code-editor";
 
 interface Props {
   question: IExamQuestionForStudent;
   answer: Record<string, unknown>;
   onChange: (answer: Record<string, unknown>) => void;
+  classroomAttachments?: ClassroomAttachments;
 }
 
 interface ShortAnswerContent extends Record<string, unknown> {
@@ -74,7 +76,7 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-export function ShortAnswerQuestion({ question, answer, onChange }: Props) {
+export function ShortAnswerQuestion({ question, answer, onChange, classroomAttachments }: Props) {
   const { resolved } = useTheme();
   const content = (question.content ?? {}) as ShortAnswerContent;
   const answerLanguage = typeof answer?.language === "string" ? answer.language.toLowerCase() : null;
@@ -98,7 +100,7 @@ export function ShortAnswerQuestion({ question, answer, onChange }: Props) {
 
   if (!isSqlQuestion) {
     return (
-      <ExamClipboardLock className="space-y-5">
+      <ExamClipboardLock className="space-y-5" allowImagePaste hideHint>
         <div
           className="prose prose-sm dark:prose-invert max-w-none leading-relaxed"
           dangerouslySetInnerHTML={{
@@ -121,15 +123,16 @@ export function ShortAnswerQuestion({ question, answer, onChange }: Props) {
         ) : null}
         <RichTextEditor
           value={html}
-          onChange={(nextHtml) => onChange({ html: nextHtml })}
+          onChange={(nextHtml) => onChange({ ...answer, html: nextHtml })}
           placeholder="请输入答案..."
         />
+        {classroomAttachments ? <AnswerAttachments answer={answer} onChange={onChange} classroom={classroomAttachments} /> : null}
       </ExamClipboardLock>
     );
   }
 
   return (
-    <ExamClipboardLock className="space-y-5">
+    <ExamClipboardLock className="space-y-5" hideHint>
       <div
         className="prose prose-sm dark:prose-invert max-w-none leading-relaxed"
         dangerouslySetInnerHTML={{
@@ -161,14 +164,14 @@ export function ShortAnswerQuestion({ question, answer, onChange }: Props) {
 
         <div className="grid gap-4 px-4 py-4 xl:grid-cols-[minmax(0,1.45fr)_220px]">
           <div className="overflow-hidden rounded-xl border border-border/70 bg-background">
-            <Editor
+            <ExamCodeEditor
               height="320px"
               language="sql"
               theme={resolved === "dark" ? "vs-dark" : "vs"}
               value={sqlValue}
-              onChange={(value) => {
-                const nextCode = value ?? "";
+              onChange={(nextCode) => {
                 onChange({
+                  ...answer,
                   language: "sql",
                   code: nextCode,
                   html: `<pre><code class="language-sql">${escapeHtml(nextCode)}</code></pre>`,
@@ -209,6 +212,7 @@ export function ShortAnswerQuestion({ question, answer, onChange }: Props) {
           </aside>
         </div>
       </section>
+      {classroomAttachments ? <AnswerAttachments answer={answer} onChange={onChange} classroom={classroomAttachments} /> : null}
     </ExamClipboardLock>
   );
 }

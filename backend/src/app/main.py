@@ -41,6 +41,7 @@ from app.knowledge_extract.router import router as knowledge_extract_router
 from app.course_kb.router import router as course_kb_router
 from app.activity_logs.middleware import ActivityContextMiddleware
 from app.activity_logs.router import router as activity_logs_router
+from app.netlab.router import router as netlab_router
 from app.chaoxing.browser import manager as chaoxing_manager
 from app.chaoxing.router import router as chaoxing_router
 from app.chaoxing.grading_router import router as chaoxing_grading_router
@@ -76,9 +77,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         CourseUserWorkspace,
         ExamSemesterAssignment,
     )
+    from app.netlab.models import (  # noqa: F401
+        NetLabClassTierConfig,
+        NetLabOrgTierConfig,
+        NetLabQuizAttempt,
+        NetLabTopicProgress,
+        ensure_netlab_schema,
+    )
     from app.models import Base
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(ensure_netlab_schema)
 
     async with async_session() as db:
         await seed_permissions(db)
@@ -202,6 +211,7 @@ app.include_router(knowledge_extract_router)
 app.include_router(course_kb_router)
 app.include_router(operations_router, prefix="/api/operations", tags=["operations"])
 app.include_router(activity_logs_router, prefix="/api/operations/activity-logs", tags=["activity-logs"])
+app.include_router(netlab_router, prefix="/api/netlab", tags=["netlab"])
 
 
 @app.get("/api/health")

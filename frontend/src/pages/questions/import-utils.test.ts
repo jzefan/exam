@@ -17,8 +17,20 @@ import {
   parseJsonKnowledgePointNames,
   parseJsonQuestions,
   extractQuestionImportPayload,
+  importTextToHtml,
   selectEnhanceTargets,
 } from "./import-utils";
+
+it("keeps fenced code indentation and escapes code and inline spans as text", () => {
+  const code = 'def example(x):\n    if x < 2:\n\n        return "<img>"';
+  const html = importTextToHtml(`调用 \`example(x)\`。\n\n~~~python\n${code}\n~~~~\n请填写空白。`);
+  const root = new DOMParser().parseFromString(html, "text/html");
+
+  expect(root.querySelector("pre > code.language-python")?.textContent).toBe(code);
+  expect(root.querySelector("p > code")?.textContent).toBe("example(x)");
+  expect(root.querySelector("img")).toBeNull();
+  expect(root.body.lastElementChild?.textContent).toBe("请填写空白。");
+});
 
 function makeDraft(
   overrides: Partial<QuestionImportDraft> & { draft_id: string },

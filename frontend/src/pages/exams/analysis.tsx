@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useOne } from "@refinedev/core";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, ChevronLeft, CheckCircle2, Download, Loader2, Minus, PieChart, UserX } from "lucide-react";
@@ -100,6 +100,11 @@ type ExamAnalysis = {
   knowledge_points: KnowledgePointRow[];
   answer_records: AnswerRecord[];
 };
+
+type StudentPosition = { studentId: string; viewportTop: number };
+
+// In-app returns carry state. Browser Back revisits the original history entry.
+const studentPositionsByEntry = new Map<string, StudentPosition>();
 
 /* ── helpers ────────────────────────────────────────── */
 
@@ -482,14 +487,23 @@ export function ExamAnalysisPage() {
   const analysisNavState = (location.state ?? {}) as {
     backTo?: string;
     backLabel?: string;
+    studentPosition?: StudentPosition;
   };
   const goBack = () => navigate(analysisNavState.backTo ?? "/exams");
-  // 进入学生答卷详情时携带返回信息：返回到本结果分析页，并把本页自己的返回目标
-  // （课程 / 考试管理）一并带回，保证「答卷详情 → 结果分析 → 上一级」整条链路正确。
-  const resultNavState = {
-    backTo: `/exams/${id}/analysis`,
-    backLabel: "返回结果分析",
-    backState: analysisNavState,
+  const studentPosition = studentPositionsByEntry.get(location.key) ?? analysisNavState.studentPosition;
+  const targetRowRef = useRef<HTMLTableRowElement>(null);
+  const restoredEntryRef = useRef<string>(null);
+
+  const openStudentResult = (studentId: string, row: HTMLTableRowElement) => {
+    const position = { studentId, viewportTop: row.getBoundingClientRect().top };
+    studentPositionsByEntry.set(location.key, position);
+    navigate(`/exams/${id}/students/${studentId}/result`, {
+      state: {
+        backTo: location.pathname + location.search + location.hash,
+        backLabel: "返回结果分析",
+        backState: { ...analysisNavState, studentPosition: position },
+      },
+    });
   };
   const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set());
 
@@ -499,7 +513,17 @@ export function ExamAnalysisPage() {
     queryOptions: { enabled: Boolean(id), retry: false },
   });
 
-  // All hooks must be called unconditionally before any early return.
+  useLayoutEffect(() => {
+    if (!studentPosition || restoredEntryRef.current === location.key) return;
+    const row = targetRowRef.current;
+    const scroller = row?.closest("main") ?? document.scrollingElement;
+    if (!row || !scroller) return;
+
+    // Match the original row's screen position before the results are painted.
+    scroller.scrollTop += row.getBoundingClientRect().top - studentPosition.viewportTop;
+    restoredEntryRef.current = location.key;
+  }, [location.key, query.isError, query.isLoading, result, studentPosition]);
+
   const { overall, score_distribution, questions, knowledge_points } = useMemo(() => {
     if (!result) {
       return recomputeStats([], 0, excludedIds, [], [], []);
@@ -948,17 +972,18 @@ export function ExamAnalysisPage() {
                     return (
                       <TableRow
                         key={s.student_id}
+                        ref={studentPosition?.studentId === s.student_id ? targetRowRef : undefined}
                         className={cn(
                           "cursor-pointer transition-colors hover:bg-muted/40",
                           excluded && "opacity-40",
                         )}
                         role="button"
                         tabIndex={0}
-                        onClick={() => navigate(`/exams/${id}/students/${s.student_id}/result`, { state: resultNavState })}
+                        onClick={(event) => openStudentResult(s.student_id, event.currentTarget)}
                         onKeyDown={(event) => {
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
-                            navigate(`/exams/${id}/students/${s.student_id}/result`, { state: resultNavState });
+                            openStudentResult(s.student_id, event.currentTarget);
                           }
                         }}
                       >

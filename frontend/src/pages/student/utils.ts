@@ -10,6 +10,7 @@ export type StudentExamStatus = "upcoming" | "ongoing" | "completed" | "closed";
 
 export interface StudentExamLike {
   status: StudentExamStatus;
+  classroom_mode?: boolean;
   start_time: string | null;
   end_time: string | null;
   participated: boolean;
@@ -43,6 +44,9 @@ export function getEffectiveStudentExamStatus(
   exam: StudentExamLike,
   now = new Date(),
 ): StudentExamStatus {
+  if (exam.classroom_mode && exam.status === "ongoing") {
+    return "ongoing";
+  }
   if (exam.submitted_at) {
     return "completed";
   }
@@ -70,8 +74,12 @@ export function getEffectiveStudentExamStatus(
   return "upcoming";
 }
 
+export function studentExamTakeHref(exam: { id: string; classroom_mode?: boolean }): string {
+  return `/my-exams/${exam.id}/${exam.classroom_mode ? "classroom" : "take"}`;
+}
+
 export function canStudentRetakeExam(exam: StudentExamLike, now = new Date()): boolean {
-  if (!exam.submitted_at || !exam.allow_retake) {
+  if (exam.classroom_mode || !exam.submitted_at || !exam.allow_retake) {
     return false;
   }
   const nowMs = now.getTime();
@@ -85,6 +93,12 @@ export function canStudentRetakeExam(exam: StudentExamLike, now = new Date()): b
     return false;
   }
   return exam.status !== "closed";
+}
+
+export function getAnswerAttachments(value: unknown): { name: string; url: string }[] {
+  return Array.isArray(value) ? value.filter(
+    (item) => typeof item?.name === "string" && typeof item?.url === "string",
+  ) : [];
 }
 
 export function renderAnswerSummary(answer: Record<string, unknown>): string {

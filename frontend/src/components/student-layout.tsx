@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLogout, useGetIdentity } from "@refinedev/core";
 import { Link, NavLink, Outlet } from "react-router-dom";
-import { Home, ClipboardList, NotebookPen, LogOut } from "lucide-react";
+import { Home, ClipboardList, NotebookPen, LogOut, Network } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { BrandLogoMark } from "@/components/brand-logo";
@@ -27,6 +27,7 @@ const navItems = [
   { to: "/student", label: "工作台", icon: Home, end: true },
   { to: "/my-exams", label: "我的考试", icon: ClipboardList },
   { to: "/wrong-answers", label: "错题回顾", icon: NotebookPen },
+  { to: "/netlab", label: "网络实训", icon: Network },
 ];
 
 export function StudentLayout() {

@@ -41,6 +41,85 @@ export interface SkillCourseMapping {
   target_type: string
 }
 
+export interface SkillDetail {
+  description: string | null
+  skill_knowledge_points: { id: string; name: string }[]
+  courses: SkillCourseDetail[]
+  can_edit_mappings: boolean
+  can_read_questions: boolean
+}
+
+export interface SkillCourseDetail {
+  id: string
+  name: string
+  mapping_status: string | null
+  knowledge_points: {
+    id: string
+    name: string
+    parent_name: string | null
+    links: SkillKnowledgeLink[]
+    question_count: number
+    questions: { id: string; title: string }[]
+    assessments: PointAssessment[]
+  }[]
+}
+
+interface SkillKnowledgeLink {
+  skill_knowledge_point_id: string
+  skill_knowledge_point_name: string
+  status: string
+}
+
+export interface PointAssessment {
+  id: string
+  title: string
+  category: "exam" | "practice"
+  question_count: number
+}
+
+export interface KnowledgePointSkill {
+  skill_id: string
+  skill_name: string
+  job_model_id: string
+  job_role: string
+  dimension_name: string
+  links: SkillKnowledgeLink[]
+}
+
+export interface JobCoverageMetrics {
+  course: {
+    total_points: number
+    mapped_points: number
+    course_count: number
+    course_only_count: number
+  }
+  assessment: {
+    assessed_points: number
+    question_count: number
+    exam_count: number
+    practice_count: number
+  } | null
+  performance: {
+    score_rate: number | null
+    student_count: number
+    answer_count: number
+    question_count: number
+  } | null
+}
+
+export interface JobAnalysis extends JobCoverageMetrics {
+  skills: (JobCoverageMetrics & {
+    skill_id: string
+    skill_name: string
+    dimension_name: string
+  })[]
+}
+
+export interface SaveSkillMappingInput {
+  knowledge_point_id: string
+  skill_knowledge_point_id: string | null
+}
+
 export interface GraphLayoutPoint {
   x: number
   y: number

@@ -88,7 +88,6 @@ from app.questions.service import (
     get_question_import_job_by_id,
     link_existing_questions_to_course,
     process_question_import_job,
-    list_tags,
     enhance_import_drafts,
     enhance_import_drafts_stream,
     save_generated_questions_to_default_course_bank,
@@ -302,6 +301,11 @@ async def list_questions(
     filters = parse_filters(request, Question)
     print(f"[list_questions] raw filters: {filters}", flush=True)
 
+    raw_question_ids = filters.pop("id_in", None)
+    question_ids = _parse_uuid_list_filter(raw_question_ids, "id_in") if raw_question_ids else []
+    if question_ids:
+        base_query = base_query.where(Question.id.in_(question_ids))
+
     # Handle question_bank_id=__none__ as IS NULL filter
     qb_none = False
     qb_id = filters.pop("question_bank_id", None)
@@ -367,6 +371,8 @@ async def list_questions(
     response.headers["X-Total-Count"] = str(total)
 
     full_query = _question_base_query(user=user, is_platform_admin=is_admin)
+    if question_ids:
+        full_query = full_query.where(Question.id.in_(question_ids))
     if qb_none:
         full_query = full_query.where(Question.question_bank_id.is_(None))
     elif question_bank_id:

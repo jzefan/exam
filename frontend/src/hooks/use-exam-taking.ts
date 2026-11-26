@@ -10,7 +10,7 @@ interface UseExamTakingOptions {
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
-function hasAnswerContent(answer: Record<string, unknown> | undefined): boolean {
+export function hasAnswerContent(answer: Record<string, unknown> | undefined): boolean {
   if (!answer) return false;
   return Object.values(answer).some((value) =>
     Array.isArray(value)

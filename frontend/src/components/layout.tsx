@@ -187,7 +187,7 @@ export function Layout() {
   // 课程组卷创建：整屏题目工作台，自己管理顶部与列表滚动。
   const isCoursePaperCreatePage = /^\/courses\/[^/]+\/papers\/create$/.test(location.pathname);
   // 岗位-课程图谱：整屏画布（React Flow），需要占满浏览器宽高、自管理布局。
-  const isJobGraphPage = location.pathname === "/gwmx/job-models/graph";
+  const isJobGraphPage = ["/gwmx/job-models/graph", "/courses/job-graph"].includes(location.pathname);
   const isExamWorkflowPage =
     location.pathname === "/exams/create" ||
     location.pathname.startsWith("/exams/edit/") ||
@@ -336,6 +336,27 @@ export function Layout() {
                     >
                       <LibraryBig size={16} className="mr-1.5" />
                       我的课程
+                    </NavigationMenuLink>
+                  </NavigationMenuItem>
+                )}
+
+                {/* ---- 网络实训 (独立模块，教师、管理员) ---- */}
+                {(isTeacher || isAdmin) && (
+                  <NavigationMenuItem>
+                    <NavigationMenuLink
+                      className={cn(
+                        navigationMenuTriggerStyle(),
+                        isActive("/netlab")
+                          ? "bg-accent/50 text-accent-foreground"
+                          : "",
+                      )}
+                      onClick={(e: React.MouseEvent) => {
+                        e.preventDefault();
+                        navigate("/netlab");
+                      }}
+                    >
+                      <Network size={16} className="mr-1.5" />
+                      网络实训
                     </NavigationMenuLink>
                   </NavigationMenuItem>
                 )}

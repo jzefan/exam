@@ -373,6 +373,7 @@ class GradingInboxCandidateDetailRead(BaseModel):
     evaluation_note: str | None = None
     score_reuse: GradingScoreReuseRead | None = None
     suggested_score: float | None = None
+    confirmed_score: float | None = None
     max_score: float
     question_type: str
     student_answer_raw: str

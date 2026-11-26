@@ -14,7 +14,9 @@ from app.common.resource_access import can_write_owned_resource
 from app.config import settings
 from app.database import get_db
 from app.exams.paper_export import build_paper_export, render_docx, render_pdf
+from app.papers.json_import import PAPER_JSON_MAX_FILE_SIZE, PaperJsonRecognition, recognize_paper_json
 from app.papers.models import Paper, PaperImportSession, PaperQuestionKnowledgeSuggestion
+from app.papers.paired_import import recognize_paired_paper
 from app.papers.schemas import (
     PaperAIAppendRequest,
     PaperAIGenerateRequest,
@@ -40,21 +42,20 @@ from app.papers.service import (
     append_ai_questions_to_paper,
     archive_paper,
     confirm_import_session,
-    create_import_session_from_docx_file,
-    create_import_session_from_pdf_file,
-    create_import_session_from_recognition,
+    create_import_session_from_document_recognition,
     create_paper,
-    extract_paper_import_file_content,
     generate_paper_from_source,
     generate_paper_virtual_knowledge_suggestions,
     get_paper_by_id,
     get_import_session,
     list_paper_question_knowledge_suggestions,
     list_papers_for_user,
+    recognize_import_file,
+    recognize_import_text,
     soft_delete_paper,
     update_paper,
 )
-from app.questions.schemas import QuestionResponse
+from app.questions.schemas import QuestionImportDocumentRecognizeResponse, QuestionResponse
 from app.questions.docx_render import recognize_docx_visual
 from app.questions.schemas import QuestionImportDocumentSummary as _QIDSummary
 from app.questions.models import QuestionImportJobStatus, QuestionSource
@@ -207,24 +208,59 @@ async def create_paper_endpoint(
     return build_paper_detail_response(refreshed, suggestions)
 
 
+async def _finish_import_recognition(
+    db: AsyncSession,
+    user: User,
+    *,
+    file_name: str,
+    source_format: str,
+    root_knowledge_point_id: uuid.UUID | None,
+    recognition: QuestionImportDocumentRecognizeResponse,
+    create_session: bool,
+) -> PaperImportRecognizeResponse:
+    session_id = None
+    if create_session:
+        session = await create_import_session_from_document_recognition(
+            db,
+            user=user,
+            file_name=file_name,
+            source_format=source_format,
+            root_knowledge_point_id=root_knowledge_point_id,
+            recognition=recognition,
+        )
+        await db.commit()
+        session_id = session.id
+    return PaperImportRecognizeResponse(
+        session_id=session_id,
+        mode=recognition.mode.value,
+        summary=recognition.summary,
+        drafts=recognition.drafts,
+        title=recognition.title if isinstance(recognition, PaperJsonRecognition) else None,
+        description=recognition.description if isinstance(recognition, PaperJsonRecognition) else None,
+    )
+
+
 @router.post("/import/recognize", response_model=PaperImportRecognizeResponse)
 async def recognize_paper_import(
     body: PaperImportRecognizeRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     user: WriteUser,
+    create_session: bool = True,
 ) -> PaperImportRecognizeResponse:
     try:
-        session, recognition = await create_import_session_from_recognition(db, user=user, request=body)
+        recognition = await recognize_import_text(body)
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    await db.commit()
-    return PaperImportRecognizeResponse(
-        session_id=session.id,
-        mode=recognition.mode.value if hasattr(recognition.mode, "value") else str(recognition.mode),
-        summary=recognition.summary,
-        drafts=recognition.drafts,
+    return await _finish_import_recognition(
+        db,
+        user,
+        file_name=body.file_name,
+        source_format=body.source_format,
+        root_knowledge_point_id=body.root_knowledge_point_id,
+        recognition=recognition,
+        create_session=create_session,
     )
 
 
@@ -235,52 +271,45 @@ async def recognize_paper_import_file(
     file: Annotated[UploadFile, File(...)],
     prompt: Annotated[str | None, Form(max_length=2000)] = None,
     root_knowledge_point_id: Annotated[uuid.UUID | None, Form()] = None,
+    answer_file: Annotated[UploadFile | None, File()] = None,
+    create_session: bool = True,
 ) -> PaperImportRecognizeResponse:
     try:
         file_name = file.filename or "paper"
-        file_bytes = await file.read()
-        if file_name.lower().endswith(".pdf"):
-            session, recognition = await create_import_session_from_pdf_file(
-                db,
-                user=user,
-                file_name=file_name,
-                file_bytes=file_bytes,
-                root_knowledge_point_id=root_knowledge_point_id,
+        lower_name = file_name.lower()
+        file_bytes = await file.read(PAPER_JSON_MAX_FILE_SIZE + 1)
+        if len(file_bytes) > PAPER_JSON_MAX_FILE_SIZE:
+            raise ValueError("试卷文件不能超过 40 MB。")
+        if answer_file is not None:
+            if lower_name.endswith(".json"):
+                raise ValueError("JSON 模板已包含答案，请单独上传 JSON 文件。")
+            answer_bytes = await answer_file.read(PAPER_JSON_MAX_FILE_SIZE + 1)
+            if len(answer_bytes) > PAPER_JSON_MAX_FILE_SIZE:
+                raise ValueError("答案文件不能超过 40 MB。")
+            source_format, recognition = await recognize_paired_paper(
+                file_name,
+                file_bytes,
+                answer_file.filename or "答案",
+                answer_bytes,
                 recognition_prompt=prompt,
             )
-        elif file_name.lower().endswith(".docx"):
-            # DOCX 与题库导入共用同一套识别管线，避免两个页面识别结果不一致。
-            session, recognition = await create_import_session_from_docx_file(
-                db,
-                user=user,
-                file_name=file_name,
-                file_bytes=file_bytes,
-                root_knowledge_point_id=root_knowledge_point_id,
-                recognition_prompt=prompt,
-            )
+        elif lower_name.endswith(".json"):
+            source_format = "json"
+            recognition = recognize_paper_json(file_bytes)
         else:
-            raw_text, source_format = extract_paper_import_file_content(file_name, file_bytes)
-            session, recognition = await create_import_session_from_recognition(
-                db,
-                user=user,
-                request=PaperImportRecognizeRequest(
-                    file_name=file_name,
-                    raw_text=raw_text,
-                    source_format=source_format,
-                    root_knowledge_point_id=root_knowledge_point_id,
-                    recognition_prompt=prompt,
-                ),
-            )
+            source_format, recognition = await recognize_import_file(file_name, file_bytes, prompt)
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    await db.commit()
-    return PaperImportRecognizeResponse(
-        session_id=session.id,
-        mode=recognition.mode.value if hasattr(recognition.mode, "value") else str(recognition.mode),
-        summary=recognition.summary,
-        drafts=recognition.drafts,
+    return await _finish_import_recognition(
+        db,
+        user,
+        file_name=file_name,
+        source_format=source_format,
+        root_knowledge_point_id=root_knowledge_point_id,
+        recognition=recognition,
+        create_session=create_session,
     )
 
 

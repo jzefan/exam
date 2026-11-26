@@ -23,6 +23,7 @@ from app.auth.models import User
 from app.common.data_visibility import VisibilityScope
 from app.common.resource_access import can_write_owned_resource, teacher_owned_resource_filter
 from app.learning.models import KnowledgePoint
+from app.papers.markdown_import import recognize_structured_markdown_paper
 from app.papers.models import Paper, PaperImportSession, PaperQuestion, PaperQuestionKnowledgeSuggestion
 from app.papers.schemas import (
     PaperAIAppendRequest,
@@ -36,6 +37,7 @@ from app.papers.schemas import (
 from app.questions.ai_generate import AIGenerateRequest, AIModelProvider, generate_questions_stream
 from app.questions.models import Question, QuestionBank
 from app.questions.content_normalizer import (
+    iter_fenced_code_blocks,
     normalize_question_content,
     split_soft_wrapped_paragraphs,
 )
@@ -502,7 +504,7 @@ def _build_generation_plan(
 
 
 def _question_scope_query_for_generation(*, user: User, is_admin: bool) -> Select:
-    query = select(Question).where(Question.deleted_at.is_(None))
+    query = select(Question).where(Question.deleted_at.is_(None), Question.exam_only.is_(False))
     if not is_admin:
         query = query.outerjoin(QuestionBank, Question.question_bank_id == QuestionBank.id).where(
             or_(
@@ -1072,7 +1074,9 @@ async def _ensure_visible_questions(
     if not question_ids:
         return
 
-    query = select(Question.id).where(Question.id.in_(question_ids), Question.deleted_at.is_(None))
+    query = select(Question.id).where(
+        Question.id.in_(question_ids), Question.deleted_at.is_(None), Question.exam_only.is_(False),
+    )
     if not is_admin:
         query = query.where(question_read_filter(user.id))
     visible_ids = set(await db.scalars(query))
@@ -1161,7 +1165,10 @@ async def soft_delete_paper(db: AsyncSession, paper: Paper) -> None:
 
 
 def _blocking_import_issues(draft: QuestionImportDraft) -> list[str]:
-    return [issue for issue in draft.issues if not re.search(r"未识别到答案|缺少答案|缺答案", issue)]
+    issues = [issue for issue in draft.issues if not re.search(r"未识别到答案|缺少答案|缺答案", issue)]
+    if draft.segment_source == "ai_paired" and draft.type.value == "code" and not (draft.answer_text or "").strip():
+        issues.append("编程题需要参考代码")
+    return issues
 
 
 def question_create_from_import_draft(
@@ -1227,6 +1234,22 @@ def _escape_import_html(value: str) -> str:
     )
 
 
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def _render_import_paragraph(text: str) -> str:
+    if text.startswith("<img "):
+        return text
+    parts = []
+    start = 0
+    for match in _INLINE_CODE.finditer(text):
+        parts.append(_escape_import_html(text[start:match.start()]))
+        parts.append(f'<code class="question-inline-code">{_escape_import_html(match[2])}</code>')
+        start = match.end()
+    parts.append(_escape_import_html(text[start:]))
+    return f"<p>{''.join(parts)}</p>"
+
+
 def _build_import_content_html(
     content_text: str,
     images: list[QuestionImportImageInput] | None = None,
@@ -1235,11 +1258,13 @@ def _build_import_content_html(
     # the Word file used to become its own <p>, which is what made imported
     # questions render with a break in the middle of a sentence.
     parts: list[str] = []
-    for paragraph in split_soft_wrapped_paragraphs(content_text):
-        if paragraph.startswith("<img "):
-            parts.append(paragraph)
-        else:
-            parts.append(f"<p>{_escape_import_html(paragraph)}</p>")
+    cursor = 0
+    for start, end, language, code in iter_fenced_code_blocks(content_text):
+        parts.extend(_render_import_paragraph(text) for text in split_soft_wrapped_paragraphs(content_text[cursor:start]))
+        language_class = f' class="language-{language}"' if re.fullmatch(r"[\w+.-]+", language) else ""
+        parts.append(f"<pre><code{language_class}>{_escape_import_html(code)}</code></pre>")
+        cursor = end
+    parts.extend(_render_import_paragraph(text) for text in split_soft_wrapped_paragraphs(content_text[cursor:]))
 
     for image in images or []:
         alt = _escape_import_html((image.alt or "").strip() or "题目图片")
@@ -1250,44 +1275,33 @@ def _build_import_content_html(
     return "".join(parts)
 
 
-async def create_import_session_from_recognition(
-    db: AsyncSession,
-    *,
-    user: User,
+async def recognize_import_text(
     request: PaperImportRecognizeRequest,
-) -> tuple[PaperImportSession, QuestionImportDocumentRecognizeResponse]:
-    recognition = await recognize_question_document(
-        QuestionImportDocumentRecognizeRequest(
-            file_name=request.file_name,
-            raw_text=request.raw_text,
-            source_format=request.source_format,
-            images=request.images,
-            tables=request.tables,
-            analysis_mode=QuestionImportAnalysisMode.AI_FULL,
-            import_context="paper",
-            recognition_prompt=request.recognition_prompt,
+) -> QuestionImportDocumentRecognizeResponse:
+    recognition = None
+    if request.source_format == "md" and not (request.images or request.tables):
+        recognition = recognize_structured_markdown_paper(request.raw_text)
+    if recognition is None:
+        recognition = await recognize_question_document(
+            QuestionImportDocumentRecognizeRequest(
+                file_name=request.file_name,
+                raw_text=request.raw_text,
+                source_format=request.source_format,
+                images=request.images,
+                tables=request.tables,
+                analysis_mode=QuestionImportAnalysisMode.AI_FULL,
+                import_context="paper",
+                recognition_prompt=request.recognition_prompt,
+            )
         )
-    )
-    session = await create_import_session_from_document_recognition(
-        db,
-        user=user,
-        file_name=request.file_name,
-        source_format=request.source_format,
-        root_knowledge_point_id=request.root_knowledge_point_id,
-        recognition=recognition,
-    )
-    return session, recognition
+    return recognition
 
 
-async def create_import_session_from_docx_file(
-    db: AsyncSession,
-    *,
-    user: User,
+async def _recognize_import_docx(
     file_name: str,
     file_bytes: bytes,
-    root_knowledge_point_id: uuid.UUID | None = None,
     recognition_prompt: str | None = None,
-) -> tuple[PaperImportSession, QuestionImportDocumentRecognizeResponse]:
+) -> QuestionImportDocumentRecognizeResponse:
     """Recognize a DOCX paper with the shared question-bank recognizer.
 
     The paper import used to run its own extraction + one-shot prompt, which
@@ -1323,36 +1337,28 @@ async def create_import_session_from_docx_file(
                 recognition_prompt=recognition_prompt,
             )
         )
-    session = await create_import_session_from_document_recognition(
-        db,
-        user=user,
-        file_name=file_name,
-        source_format="docx",
-        root_knowledge_point_id=root_knowledge_point_id,
-        recognition=recognition,
-    )
-    return session, recognition
+    return recognition
 
 
-async def create_import_session_from_pdf_file(
-    db: AsyncSession,
-    *,
-    user: User,
+async def recognize_import_file(
     file_name: str,
     file_bytes: bytes,
-    root_knowledge_point_id: uuid.UUID | None = None,
     recognition_prompt: str | None = None,
-) -> tuple[PaperImportSession, QuestionImportDocumentRecognizeResponse]:
-    recognition = await recognize_pdf_with_ai(file_bytes, file_name, recognition_prompt=recognition_prompt)
-    session = await create_import_session_from_document_recognition(
-        db,
-        user=user,
-        file_name=file_name,
-        source_format="pdf",
-        root_knowledge_point_id=root_knowledge_point_id,
-        recognition=recognition,
+) -> tuple[str, QuestionImportDocumentRecognizeResponse]:
+    extension = Path(file_name).suffix.lower()
+    if extension == ".pdf":
+        return "pdf", await recognize_pdf_with_ai(file_bytes, file_name, recognition_prompt=recognition_prompt)
+    if extension == ".docx":
+        return "docx", await _recognize_import_docx(file_name, file_bytes, recognition_prompt)
+    raw_text, source_format = extract_paper_import_file_content(file_name, file_bytes)
+    return source_format, await recognize_import_text(
+        PaperImportRecognizeRequest(
+            file_name=file_name,
+            raw_text=raw_text,
+            source_format=source_format,
+            recognition_prompt=recognition_prompt,
+        )
     )
-    return session, recognition
 
 
 async def create_import_session_from_document_recognition(

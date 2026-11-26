@@ -141,19 +141,21 @@ class PaperImportQuestionDraft(BaseModel):
 
 class PaperImportRecognizeRequest(BaseModel):
     file_name: str = Field(min_length=1, max_length=255)
-    raw_text: str = Field(min_length=1, max_length=200000)
+    raw_text: str = Field(min_length=1, max_length=1000000)
     source_format: str = Field(pattern="^(pdf|docx|md)$")
     root_knowledge_point_id: uuid.UUID | None = None
-    images: list[QuestionImportImageInput] = Field(default_factory=list, max_length=200)
+    images: list[QuestionImportImageInput] = Field(default_factory=list, max_length=500)
     tables: list[QuestionImportTableInput] = Field(default_factory=list, max_length=200)
     recognition_prompt: str | None = Field(default=None, max_length=2000)
 
 
 class PaperImportRecognizeResponse(BaseModel):
-    session_id: uuid.UUID
+    session_id: uuid.UUID | None = None
     mode: str
     summary: QuestionImportDocumentSummary
     drafts: list[QuestionImportDraft]
+    title: str | None = None
+    description: str | None = None
 
 
 class PaperImportSessionResponse(BaseModel):

@@ -1,6 +1,6 @@
 import type { QuestionType } from "@/types";
 
-export type ImportRecognitionMode = "template" | "smart";
+export type ImportRecognitionMode = "template" | "smart" | "visual";
 export type ImportConfidence = "high" | "medium" | "low";
 export type ImportReviewStatus = "pending" | "approved" | "skipped";
 export type ImportFilter = "all" | "pending" | "issues" | "low" | "missing_answer";
@@ -40,6 +40,7 @@ export interface QuestionImportDraft {
   boundary_confidence: ImportConfidence;
   issues: string[];
   images?: QuestionImportImageInput[];
+  answer_images?: QuestionImportImageInput[];
   comparison_flags?: string[];
   review_status: ImportReviewStatus;
   review_required: boolean;

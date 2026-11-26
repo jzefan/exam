@@ -23,16 +23,31 @@ where line breaks are significant.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 BR = re.compile(r"<br\s*/?>", re.I)
 TAG = re.compile(r"<[^>]+>")
 PRE_BLOCK = re.compile(r"<(?:pre|code)\b", re.I)
+CODE_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)\r?$", re.M)
 END_PUNCT = set("。！？；：!?;:")
 ITEM_START = re.compile(r"^(?:[A-Da-d][.、)）]|[①②③④⑤⑥⑦⑧⑨⑩]|[（(]\d+[)）]|\d+[.、)])")
 
 # Types whose line breaks are content, not layout.
 _LINE_BREAK_SAFE_TYPES = {"code"}
+
+
+def iter_fenced_code_blocks(text: str) -> Iterator[tuple[int, int, str, str]]:
+    """Yield the source range, language and verbatim code of each closed block."""
+    opening = None
+    for marker in CODE_FENCE.finditer(text):
+        if opening is None:
+            opening = marker
+        elif marker[1].startswith(opening[1]) and not marker[2].strip():
+            language = opening[2].strip().split(maxsplit=1)
+            code = text[opening.end() + 1:marker.start()].removesuffix("\n").removesuffix("\r")
+            yield opening.start(), marker.end(), language[0].lower() if language else "", code
+            opening = None
 
 
 def _keep_break(before: str, after: str) -> bool:
@@ -133,6 +148,8 @@ def normalize_question_content(
     if isinstance(html, str) and html:
         normalized["html"] = normalize_html_breaks(html)
     text = normalized.get("text")
-    if isinstance(text, str) and text:
+    if isinstance(text, str) and text and not (
+        isinstance(html, str) and "<pre" in html and CODE_FENCE.search(text)
+    ):
         normalized["text"] = normalize_text_breaks(text)
     return normalized
