@@ -1,0 +1,16 @@
+#!/bin/sh
+# One HTTP connection from the guest loopback interface.
+read -r method path version || exit
+cr=$(printf '\r')
+while IFS= read -r header && [ "$header" != "$cr" ] && [ -n "$header" ]; do :; done
+if [ "$path" != / ] || [ ! -f /var/www/index.html ]; then
+    printf 'HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\n'
+    exit
+fi
+case "$method" in
+    HEAD|GET)
+        printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n' "$(wc -c < /var/www/index.html)"
+        [ "$method" = HEAD ] || cat /var/www/index.html
+        ;;
+    *) printf 'HTTP/1.0 405 Method Not Allowed\r\nAllow: GET, HEAD\r\n\r\n' ;;
+esac

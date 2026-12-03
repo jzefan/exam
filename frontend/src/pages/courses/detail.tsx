@@ -39,6 +39,7 @@ import {
   LoaderCircle,
   Lock,
   MoreHorizontal,
+  Network,
   Move,
   Pencil,
   TextCursorInput,
@@ -190,6 +191,7 @@ import { ClassStudentsDialog } from "./ClassStudentsDialog";
 import { CoursePublishDialog } from "./CoursePublishDialog";
 import { GradeWeightPanel } from "./GradeWeightPanel";
 import { CourseGradebook } from "./CourseGradebook";
+import { CourseLabTasksPanel } from "@/pages/netlab/course-tasks";
 import { CourseMasteryAnalytics } from "./CourseMasteryAnalytics";
 import { KnowledgeFilterTreeMenu } from "./knowledge-filter-tree-menu";
 import { PaperListBody } from "@/pages/papers/PaperListBody";
@@ -262,6 +264,7 @@ type CourseTab =
   | "materials"
   | "exams"
   | "assignments"
+  | "labs"
   | "questions"
   | "knowledge"
   | "papers"
@@ -781,7 +784,6 @@ function MaterialsTab({
         <EmptyPanel
           icon={<FileText size={22} />}
           title="暂无课程资料"
-          description="可以从课程资料生成题目，也可以把资料挂到具体子知识点。"
         />
       ) : (
         <div className="flex flex-col gap-2">
@@ -1447,7 +1449,7 @@ function BatchGenerateMaterialsDialog({
         <DialogHeader>
           <DialogTitle>一键生成题目</DialogTitle>
           <DialogDescription>
-            按资料顺序批量生成题目。当前资料生成并保存完成后，系统会自动处理下一份资料。
+            按顺序批量生成并保存题目。
           </DialogDescription>
         </DialogHeader>
 
@@ -1480,7 +1482,7 @@ function BatchGenerateMaterialsDialog({
               <EmptyPanel
                 icon={<FileText size={22} />}
                 title="暂无可出题资料"
-                description="仅支持使用已上传的 PDF、Word (DOCX) 或 PPT 资料一键出题。"
+                description="支持 PDF、Word (DOCX) 或 PPT 资料。"
               />
             ) : (
               generatable.map((material, index) => {
@@ -2046,11 +2048,7 @@ function ExamRows({
         {header}
         <ExamCardEmptyState
           title={kind === "exam" ? "暂无考试" : "暂无练习"}
-          description={
-            kind === "exam"
-              ? "从课程进入创建考试时，会默认带入当前课程。"
-              : "教师侧显示为练习，底层仍复用 practice。"
-          }
+          description=""
         />
       </div>
     );
@@ -2764,7 +2762,6 @@ function QuestionsTab({
         <EmptyPanel
           icon={<BookOpen size={22} />}
           title="暂无题目"
-          description="题目会按当前课程及其子知识点聚合展示。"
         />
       ) : (
         <div className="flex flex-col gap-3">
@@ -3537,8 +3534,7 @@ function CourseKnowledgeNodeDialog({
                 {nodeMaterials.length === 0 ? (
                   <EmptyPanel
                     icon={<FileText size={22} />}
-                    title="当前知识点暂无关联资料"
-                    description="上传文件或添加外部链接后，可在此查看资料并快速出题。"
+                    title="暂无关联资料"
                   />
                 ) : (
                   <div className="space-y-2.5">
@@ -4886,6 +4882,7 @@ export function CourseDetailPage() {
     return t === "materials" ||
       t === "exams" ||
       t === "assignments" ||
+      t === "labs" ||
       t === "questions" ||
       t === "knowledge" ||
       t === "papers" ||
@@ -4899,7 +4896,7 @@ export function CourseDetailPage() {
   useEffect(() => {
     if (
       urlTab === "materials" || urlTab === "exams" ||
-      urlTab === "assignments" || urlTab === "questions" ||
+      urlTab === "assignments" || urlTab === "questions" || urlTab === "labs" ||
       urlTab === "knowledge" || urlTab === "papers" ||
       urlTab === "statistics" || urlTab === "manage"
     ) {
@@ -5968,8 +5965,8 @@ export function CourseDetailPage() {
       }
       if (ingesting.length === 0) return;
       toast({
-        title: "资料正在进入课程知识库",
-        description: "正在切分并向量化资料内容，完成后即可用于检索与出题。",
+        title: "资料正在加入知识库",
+        description: "完成后即可用于出题。",
       });
 
       // Poll ingest status briefly, then refresh so KB badges appear.
@@ -6331,7 +6328,7 @@ export function CourseDetailPage() {
         title: "已清除课程题目",
         description:
           result.deleted > 0
-            ? `共处理 ${result.deleted} 道题：彻底删除 ${result.hard_deleted} 道，软删除 ${result.soft_deleted} 道。已用于考试或练习的题目仍可在对应记录中查看。`
+            ? `已清除 ${result.deleted} 道题；已用于考试或练习的题目仍可在记录中查看。`
             : "当前课程下没有可清除的题目。",
       });
     } catch (err) {
@@ -7294,6 +7291,7 @@ export function CourseDetailPage() {
                 ["assignments", "练习", <ListChecks key="i" size={17} />, course.assignment_count],
                 ["questions", "题目", <BookOpen key="i" size={17} />, course.question_count],
                 ["papers", "试卷", <FileStack key="i" size={17} />, coursePaperCount],
+                ["labs", "实训", <Network key="i" size={17} />, null],
                 ["statistics", "统计", <BarChart3 key="i" size={17} />, null],
                 ["manage", "管理", <Settings key="i" size={17} />, null],
               ] as const
@@ -7591,7 +7589,7 @@ export function CourseDetailPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>清除全部知识点</AlertDialogTitle>
             <AlertDialogDescription>
-              将删除本课程下的所有子知识点及其后代。课程本身保留。已关联到这些知识点的题目和资料关系会随之失效，操作不可恢复。
+              将删除本课程下的所有子知识点（课程本身保留），已关联的题目和资料关系将失效，操作不可恢复。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -7620,7 +7618,7 @@ export function CourseDetailPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>清除课程下全部题目</AlertDialogTitle>
             <AlertDialogDescription>
-              将清除本课程及其子知识点下的全部题目。未被考试或练习使用过的题目会被彻底删除；已被使用过的题目会被软删除，仍可在原考试或练习记录中查看。此操作不可恢复。
+              将清除本课程下的全部题目；已用于考试或练习的题目仍可在原记录中查看。此操作不可恢复。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -7946,6 +7944,7 @@ export function CourseDetailPage() {
                   <SelectItem value="materials">资料</SelectItem>
                   <SelectItem value="questions">题目</SelectItem>
                   <SelectItem value="papers">试卷</SelectItem>
+                  <SelectItem value="labs">实训</SelectItem>
                 </SelectGroup>
                 <SelectGroup>
                   <SelectLabel>学情与管理</SelectLabel>
@@ -8007,7 +8006,7 @@ export function CourseDetailPage() {
               <div className="min-w-0 flex-1">
                 <div className="font-medium text-foreground">建议先创建学期</div>
                 <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                  当前课程还没有资料、题目、考试或练习。创建学期后，后续发起的考试和练习可以归档到对应学期；这不是必填步骤。
+                  创建学期后，可将考试和练习按学期归档（可选）。
                 </div>
               </div>
               <Button
@@ -8054,6 +8053,9 @@ export function CourseDetailPage() {
                 )}
               >
               {/* 导航已移到左侧栏，这里只保留各模块内容面板。 */}
+              <TabsContent value="labs" className="mt-0">
+                {id && <CourseLabTasksPanel courseId={id} semesterId={semesterFilter} />}
+              </TabsContent>
               <TabsContent value="materials" className="mt-0">
                 {tabLoading === "materials" ? (
                   <LoadingPanel label="正在加载课程资料..." />
@@ -8609,9 +8611,9 @@ export function CourseDetailPage() {
                 ) : (
                   <div className="space-y-3 py-4">
                     {isPlatformAdmin ? <>
-                      <p className="text-sm text-muted-foreground">公开内容可通过短链接预览。教师登录后可创建自己的教学内容。</p>
+                      <p className="text-sm text-muted-foreground">可通过短链接预览公开课程。</p>
                       <Button size="sm" variant="outline" onClick={() => setPublishDialogOpen(true)}><Link2 size={14} className="mr-1.5" />管理短链接</Button>
-                    </> : <p className="text-sm text-muted-foreground">你的学期、学生和自建内容仅自己可见。课程公开短链接由平台管理员管理。</p>}
+                    </> : <p className="text-sm text-muted-foreground">自建内容仅自己可见，公开短链接由管理员管理。</p>}
                   </div>
                 )}
               </TabsContent>

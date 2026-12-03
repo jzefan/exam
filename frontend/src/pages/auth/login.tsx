@@ -1,4 +1,4 @@
-import { useLogin } from "@refinedev/core";
+import { useInvalidateAuthStore, useLogin } from "@refinedev/core";
 import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
@@ -37,6 +37,7 @@ type LoginCredentials = {
 
 export function LoginPage() {
   const { mutate: login, isPending } = useLogin<LoginCredentials>();
+  const invalidateAuth = useInvalidateAuthStore();
   const navigate = useNavigate();
   const formRef = useRef<HTMLFormElement | null>(null);
   const [showPassword, setShowPassword] = useState(false);
@@ -100,6 +101,7 @@ export function LoginPage() {
     setRoleError("");
     try {
       const { redirectTo } = await loginWithSelectedRole(roleSelection.selectionToken, roleName);
+      await invalidateAuth();
       navigate(redirectTo, { replace: true });
     } catch (error) {
       setRoleError(error instanceof Error ? error.message : "登录失败，请重新选择身份");

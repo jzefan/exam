@@ -5,7 +5,7 @@
  * an explicit update flow a freshly deployed version stays in the SW "waiting"
  * state until every tab is closed, so users keep seeing the old build until they
  * manually (hard-)refresh. This module detects a new version and auto-reloads to
- * it — except during an exam or while a teacher is grading an answer, where an
+ * it — except during an exam, a NetLab session or while grading an answer, where an
  * unsolicited reload could discard work (the codebase deliberately avoids
  * clientsClaim for the same reason). The pending update is applied when the
  * user returns to a safe page and the next update check runs.
@@ -22,7 +22,7 @@ function onExamPath(): boolean {
 }
 
 function inCriticalWorkflow(): boolean {
-  return onExamPath() || window.location.pathname === "/grading";
+  return onExamPath() || /^\/(?:grading|netlab(?:\/tasks\/[^/]+)?)\/?$/.test(window.location.pathname);
 }
 
 let pendingWorker: ServiceWorker | null = null;

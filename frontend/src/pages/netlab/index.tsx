@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   Award,
@@ -10,11 +10,17 @@ import {
   Moon,
   RotateCcw,
   SlidersHorizontal,
+  SquareTerminal,
   Sun,
 } from "lucide-react";
 import { AUTH_CHANGED_EVENT, getActiveUserId } from "@/lib/active-user";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { fetchNetLabOverview, resetNetLabProgress, submitNetLabProgress } from "./api";
 import { ChapterQuizModal } from "./components/ChapterQuizModal";
 import { ClassTierManagerModal } from "./components/ClassTierManagerModal";
@@ -69,6 +75,10 @@ import {
   LabCh0703,
 } from "./labs/TransportAppSecuritySimLabs";
 import type { LabEvaluation, NetLabOverview, NetLabTier } from "./types";
+import { VmWorkspace } from "./vm/VmWorkspace";
+import { isVmLesson } from "./vm/lessons";
+import { fetchStudentLabTask, labPublicationStatus, labTaskStatus, labTimeWindow, submitLabTask, useLabClock, type StudentLabTaskDetail } from "./task-api";
+import { StudentTaskWorkspace } from "./student-task-workspace";
 
 const EMPTY_EVAL: LabEvaluation = {
   passed: false,
@@ -98,20 +108,41 @@ function readStoredStyleMode(): NetLabStyleMode {
 }
 
 export function NetLabPage() {
+  const { taskId } = useParams<{ taskId: string }>();
+  const [userId, setUserId] = useState(getActiveUserId);
+  useEffect(() => {
+    const syncUser = () => setUserId(getActiveUserId());
+    window.addEventListener(AUTH_CHANGED_EVENT, syncUser);
+    window.addEventListener("storage", syncUser);
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, syncUser);
+      window.removeEventListener("storage", syncUser);
+    };
+  }, []);
+  return <NetLabCourse key={`${userId}:${taskId ?? "practice"}`} taskId={taskId} />;
+}
+
+function NetLabCourse({ taskId }: { taskId?: string }) {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [styleMode, setStyleMode] = useState<NetLabStyleMode>(() => readStoredStyleMode());
   const [overview, setOverview] = useState<NetLabOverview | null>(null);
-  const [previewTier, setPreviewTier] = useState<NetLabTier | undefined>(undefined);
+  const [task, setTask] = useState<StudentLabTaskDetail | null>(null);
+  const [taskError, setTaskError] = useState("");
+  const [taskSubmitting, setTaskSubmitting] = useState(false);
+  const previewTier = useRef<NetLabTier | undefined>(undefined);
+  const overviewRequest = useRef(0);
   const [loading, setLoading] = useState(true);
   const [activeChapterKey, setActiveChapterKey] = useState("ch01");
-  const [activeTopicKey, setActiveTopicKey] = useState("ch01_01");
+  const [activeTopicKey, setActiveTopicKey] = useState("");
   const [evaluation, setEvaluation] = useState<LabEvaluation>(EMPTY_EVAL);
   const [submittedResult, setSubmittedResult] = useState<LabEvaluation | null>(null);
   const [hintLevelUsed, setHintLevelUsed] = useState(0);
   const [umlCollapsed, setUmlCollapsed] = useState(false);
   const [quizOpen, setQuizOpen] = useState(false);
   const [tierModalOpen, setTierModalOpen] = useState(false);
+  const main = useRef<HTMLElement>(null);
+  const selectionVersion = useRef(0);
 
   const handleChangeStyleMode = useCallback((nextMode: NetLabStyleMode) => {
     setStyleMode(nextMode);
@@ -142,39 +173,64 @@ export function NetLabPage() {
   }, []);
 
   const loadOverview = useCallback(
-    async (targetTier?: NetLabTier) => {
+    async () => {
+      const request = ++overviewRequest.current;
       try {
-        const data = await fetchNetLabOverview(targetTier);
-        setOverview(data);
-      } catch {
+        if (taskId) {
+          setTaskError("");
+          const data = await fetchStudentLabTask(taskId);
+          if (request === overviewRequest.current) setTask(data);
+        } else {
+          const data = await fetchNetLabOverview(previewTier.current);
+          if (request === overviewRequest.current) setOverview(data);
+        }
+      } catch (cause) {
+        if (request !== overviewRequest.current) return;
+        if (taskId) {
+          setTaskError(getApiErrorMessage(cause, "实训任务加载失败"));
+          return;
+        }
         toast({
           title: "加载实训数据失败",
           description: "请检查网络或重新登录后重试",
           variant: "destructive",
         });
       } finally {
-        setLoading(false);
+        if (request === overviewRequest.current) setLoading(false);
       }
     },
-    [toast],
+    [taskId, toast],
   );
 
   useEffect(() => {
-    void loadOverview(previewTier);
-  }, [loadOverview, previewTier]);
+    void loadOverview();
+    return () => { overviewRequest.current++; };
+  }, [loadOverview]);
 
-  const activeTier: NetLabTier = overview?.tier_context.active_tier ?? "standard";
-  const userSeed = overview?.tier_context.user_seed ?? 2026;
+  const activeTier: NetLabTier = task?.tier ?? overview?.tier_context.active_tier ?? "standard";
+  const userSeed = task?.user_seed ?? overview?.tier_context.user_seed ?? 2026;
+  const taskClock = useLabClock(Boolean(task));
+  const taskStatus = task ? labPublicationStatus(task, taskClock) : null;
+  const taskUnavailable = taskStatus !== null && taskStatus !== "进行中";
 
   const activeChapter = useMemo(
-    () => overview?.chapters.find((c) => c.key === activeChapterKey) ?? overview?.chapters[0] ?? null,
-    [overview, activeChapterKey],
+    () => task
+      ? { key: task.chapter_key, title: task.topic.chapter_title, topics: task.lab_topic ? [task.lab_topic] : [] }
+      : overview?.chapters.find((c) => c.key === activeChapterKey) ?? overview?.chapters[0] ?? null,
+    [task, overview, activeChapterKey],
   );
 
   const activeTopic = useMemo(
     () => activeChapter?.topics.find((t) => t.key === activeTopicKey) ?? activeChapter?.topics[0] ?? null,
     [activeChapter, activeTopicKey],
   );
+  const vmTopic = activeTopic?.sim_mode === "linux_vm" && isVmLesson(activeTopic.key) ? activeTopic.key : null;
+  const vmChapter = activeChapter?.topics.some(t => t.sim_mode === "linux_vm")
+    ? activeChapter : overview?.chapters.find(ch => ch.topics.some(t => t.sim_mode === "linux_vm"));
+  const vmEntry = vmChapter?.topics.find(t => t.sim_mode === "linux_vm");
+  useEffect(() => {
+    if (main.current) main.current.scrollTop = 0;
+  }, [activeTopic?.key]);
 
   // Keep activeTopicKey synchronized when tier filtering changes available topics
   useEffect(() => {
@@ -203,6 +259,7 @@ export function NetLabPage() {
   }, [overview, activeChapter, activeTopic]);
 
   const selectTopic = (chapterKey: string, topicKey: string) => {
+    selectionVersion.current++;
     setActiveChapterKey(chapterKey);
     setActiveTopicKey(topicKey);
     setEvaluation(EMPTY_EVAL);
@@ -224,51 +281,84 @@ export function NetLabPage() {
 
   const handleTeacherSwitchPreviewTier = (tier: NetLabTier) => {
     if (overview?.tier_context.locked) return;
-    setPreviewTier(tier);
+    selectionVersion.current++;
+    previewTier.current = tier;
+    void loadOverview();
     setSubmittedResult(null);
     setHintLevelUsed(0);
   };
 
-  const handleSaveProgress = async () => {
-    if (!activeChapter || !activeTopic) return;
-    setSubmittedResult(evaluation);
-    if (!evaluation.passed) {
-      toast({
+  const handleSaveProgress = async (result: LabEvaluation) => {
+    if (!activeChapter || !activeTopic) return false;
+    if (task) {
+      if (taskUnavailable || taskSubmitting || result === EMPTY_EVAL) return false;
+      setTaskSubmitting(true);
+      try {
+        const submission = await submitLabTask(task.id, {
+          score: result.score,
+          passed: result.passed,
+          ...(vmTopic ? { checks: result.metrics.checks } : {}),
+        });
+        setTask({ ...task, submission });
+        setSubmittedResult(result);
+        if (!vmTopic) toast({ title: result.passed ? "实训任务已完成" : "已记录本次结果" });
+        return true;
+      } catch (cause) {
+        const message = getApiErrorMessage(cause, "实训结果提交失败");
+        if (vmTopic) throw new Error(message);
+        toast({ title: message, variant: "destructive" });
+        return false;
+      } finally {
+        setTaskSubmitting(false);
+      }
+    }
+    const version = selectionVersion.current;
+    if (!vmTopic || !result.passed) setSubmittedResult(result);
+    if (!result.passed) {
+      if (!vmTopic) toast({
         title: "工单尚未达标",
         description: "请对照下方因果对比表或解锁线索排查未达标项",
         variant: "destructive",
       });
-      return;
+      return false;
     }
     try {
       const saved = await submitNetLabProgress({
         chapter_key: activeChapter.key,
         topic_key: activeTopic.key,
         tier: overview?.tier_context.locked ? undefined : activeTier,
-        stars: Math.max(1, evaluation.stars),
-        score: evaluation.score,
+        stars: Math.max(1, result.stars),
+        score: result.score,
         hint_level_used: hintLevelUsed,
-        metrics: evaluation.metrics,
+        metrics: result.metrics,
       });
-      await loadOverview(previewTier);
-      toast({
+      if (vmTopic && version === selectionVersion.current) setSubmittedResult(result);
+      await loadOverview();
+      if (!vmTopic) toast({
         title: `工单验收通过 · 已点亮 ${saved.stars} 星`,
         description: "请继续完成下方 1 题变式追问以点亮记忆闭环闪卡",
       });
+      return true;
     } catch {
       toast({
         title: "保存进度失败",
         variant: "destructive",
       });
+      return false;
     }
   };
 
   const handleReset = async () => {
-    await resetNetLabProgress(overview?.tier_context.locked ? undefined : activeTier);
-    await loadOverview(previewTier);
-    setSubmittedResult(null);
-    setHintLevelUsed(0);
-    toast({ title: "当前轨道实训进度已重置" });
+    selectionVersion.current++;
+    try {
+      await resetNetLabProgress(overview?.tier_context.locked ? undefined : activeTier);
+      await loadOverview();
+      setSubmittedResult(null);
+      setHintLevelUsed(0);
+      toast({ title: "当前轨道实训进度已重置" });
+    } catch {
+      toast({ title: "重置进度失败，请重试", variant: "destructive" });
+    }
   };
 
   const scrollToSection = (sectionId: string) => {
@@ -373,6 +463,18 @@ export function NetLabPage() {
     );
   }
 
+  if (taskId && !task) {
+    return (
+      <div className="mx-auto flex max-w-lg flex-col items-start gap-3 p-6">
+        <p role="alert">{taskError}</p>
+        <button type="button" className="text-sm text-primary underline" onClick={() => navigate("/student/netlab")}>返回实训任务</button>
+      </div>
+    );
+  }
+  if (task && taskStatus && (taskUnavailable || !task.lab_topic)) {
+    return <StudentTaskWorkspace key={task.id} task={task} status={taskStatus} />;
+  }
+
   const tierCtx = overview?.tier_context;
 
   return (
@@ -387,14 +489,14 @@ export function NetLabPage() {
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={() => task ? navigate("/student/netlab") : navigate(-1)}
             className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <ArrowLeft size={15} />
             返回
           </button>
           <span className="hidden truncate text-base font-semibold tracking-tight text-zinc-100 lg:inline">
-            NetLab · 计算机网络虚拟仿真台
+            计算机网络实训
           </span>
 
           {/* Plan B Tier Indicator: Locked badge for Students vs Preview + Class Lock Manager for Teachers */}
@@ -505,20 +607,29 @@ export function NetLabPage() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleReset}
-            title="重置当前轨道进度"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-          >
-            <RotateCcw size={13} />
-            <span className="hidden sm:inline">重置</span>
-          </button>
+          {!task && <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <button type="button" aria-label="重置实训进度" title="重置当前轨道进度"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200">
+                <RotateCcw size={13} /><span className="hidden sm:inline">重置进度</span>
+              </button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>重置实训进度？</AlertDialogTitle>
+                <AlertDialogDescription>当前轨道的实训成绩和章节测验记录将被清除。</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>取消</AlertDialogCancel>
+                <AlertDialogAction onClick={() => void handleReset()}>重置进度</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>}
         </div>
       </header>
 
       {/* Chapter Strip */}
-      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-zinc-800/80 bg-[#101116] px-4 py-2">
+      {!task && <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-zinc-800/80 bg-[#101116] px-4 py-2">
         {overview?.chapters.map((ch) => {
           const isSelected = ch.key === activeChapter?.key;
           const quizPassed = overview.quiz_map[ch.key]?.passed;
@@ -540,19 +651,23 @@ export function NetLabPage() {
             </button>
           );
         })}
-      </div>
+      </div>}
 
       {/* Main Workspace */}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* Left Topic Sidebar */}
-        <aside className="flex w-full shrink-0 flex-col border-b border-zinc-800/80 bg-[#111216] md:w-72 md:border-r md:border-b-0">
-          <div className="flex items-center justify-between border-b border-zinc-800/60 px-5 py-3 text-xs font-medium tracking-wider text-zinc-400">
+        {!task && <aside className="flex w-full shrink-0 flex-row items-center gap-2 border-b border-zinc-800/80 bg-[#111216] px-3 py-1.5 md:w-72 md:flex-col md:items-stretch md:gap-0 md:border-r md:border-b-0 md:p-0">
+          <select aria-label="选择实训课题" value={activeTopic?.key ?? ""} onChange={event => activeChapter && selectTopic(activeChapter.key, event.target.value)}
+            className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200 md:hidden">
+            {activeChapter?.topics.map(topic => <option key={topic.key} value={topic.key}>{topic.order} · {topic.title}</option>)}
+          </select>
+          <div className="hidden items-center justify-between border-b border-zinc-800/60 px-5 py-3 text-xs font-medium tracking-wider text-zinc-400 md:flex">
             <span>实训课题 · {activeChapter?.title}</span>
             <span className="font-mono text-xs text-zinc-500">
               {tierCtx?.tier_badge}
             </span>
           </div>
-          <div className="flex-1 divide-y divide-zinc-800/40 overflow-y-auto">
+          <div className="hidden flex-1 divide-y divide-zinc-800/40 overflow-y-auto md:block">
             {activeChapter?.topics.map((topic) => {
               const isSelected = topic.key === activeTopic?.key;
               const prog = overview?.progress_map[topic.key];
@@ -598,6 +713,7 @@ export function NetLabPage() {
                       </span>
                     </div>
                     <div className="mt-1 flex items-center gap-1.5">
+                      {topic.sim_mode === "linux_vm" && <SquareTerminal size={13} aria-label="虚拟机实操" className="shrink-0 text-zinc-400" />}
                       {topic.sim_mode === "topology_sim" ? (
                         <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[0.6875rem] text-emerald-300 ring-1 ring-emerald-500/25">
                           虚拟拓扑+抓包
@@ -615,17 +731,17 @@ export function NetLabPage() {
 
           {/* Chapter Quiz Trigger */}
           {activeChapter ? (
-            <div className="border-t border-zinc-800/80 p-3">
+            <div className="shrink-0 md:border-t md:border-zinc-800/80 md:p-3">
               <button
                 type="button"
                 onClick={() => setQuizOpen(true)}
-                className="flex w-full items-center justify-between rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-2.5 text-sm font-medium text-amber-200 transition-colors hover:bg-amber-400/20"
+                className="flex w-full items-center justify-between rounded-lg border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-sm font-medium text-amber-200 transition-colors hover:bg-amber-400/20 md:px-3 md:py-2"
               >
                 <span className="flex items-center gap-2">
                   <ClipboardCheck size={16} />
-                  本章分级检测 ({tierCtx?.tier_badge})
+                  <span className="md:hidden">章节检测</span><span className="hidden md:inline">本章分级检测</span>
                 </span>
-                <span className="font-mono text-xs">
+                <span className="hidden font-mono text-xs md:inline">
                   {overview?.quiz_map[activeChapter.key]?.passed
                     ? `${overview.quiz_map[activeChapter.key].best_score}分 ✓`
                     : "待完成 →"}
@@ -633,95 +749,114 @@ export function NetLabPage() {
               </button>
             </div>
           ) : null}
-        </aside>
+        </aside>}
 
         {/* Right Interactive Laboratory Stage */}
-        <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <main ref={main} className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
           {activeTopic && missionTicket ? (
             <div className="mx-auto max-w-5xl space-y-5">
               {/* Topic Title Header */}
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-baseline gap-2.5">
-                  <span className="font-serif text-2xl italic text-amber-400">
+                  {!task && <span className="font-serif text-2xl italic text-amber-400">
                     {activeTopic.order}
-                  </span>
+                  </span>}
                   <h1 className="text-xl font-semibold text-zinc-100">
-                    {activeTopic.title}
+                    {task?.title ?? activeTopic.title}
                   </h1>
-                  <span className="font-serif text-sm italic text-zinc-500">
+                  {!task && <span className="font-serif text-sm italic text-zinc-500">
                     {activeTopic.en_title}
-                  </span>
+                  </span>}
                 </div>
+                {task && (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-zinc-400">
+                    <span>{task.course_name} · {task.semester_name} · {task.class_name}</span>
+                    <span>{labTimeWindow(task)}</span>
+                    <span role="status">{labTaskStatus(task.submission)}{task.submission && ` · 最高 ${task.submission.best_score} 分`}</span>
+                  </div>
+                )}
                 <p className="text-sm leading-relaxed text-zinc-400">{activeTopic.summary}</p>
               </div>
 
-              {/* Sticky Section TOC Jump Bar */}
-              <nav
-                aria-label="本课题内容目录"
-                className="sticky top-0 z-30 flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800/90 bg-[#121318]/95 px-4 py-2.5 shadow-sm backdrop-blur-md"
-              >
-                <span className="inline-flex items-center gap-1.5 pr-1 text-sm font-medium text-zinc-400">
-                  <ListTree size={15} className="text-amber-400" />
-                  模块目录：
-                </span>
-                {SECTION_TOC.map((sec) => (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    onClick={() => scrollToSection(sec.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-sm text-zinc-200 transition-colors hover:border-amber-400/40 hover:bg-amber-400/10 hover:text-amber-300"
+              <VmWorkspace topic={vmTopic} tier={activeTier} onSubmit={handleSaveProgress}
+                onReset={() => { selectionVersion.current++; setSubmittedResult(null); }} />
+              {!vmTopic && (
+                <>
+                  {/* Sticky Section TOC Jump Bar */}
+                  <nav
+                    aria-label="本课题内容目录"
+                    className="sticky top-0 z-30 flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800/90 bg-[#121318]/95 px-4 py-2.5 shadow-sm backdrop-blur-md"
                   >
-                    <span className="font-serif italic text-amber-400">{sec.num}</span>
-                    <span>{sec.label}</span>
-                  </button>
-                ))}
-              </nav>
+                    <span className="inline-flex items-center gap-1.5 pr-1 text-sm font-medium text-zinc-400">
+                      <ListTree size={15} className="text-amber-400" />
+                      模块目录：
+                    </span>
+                    {SECTION_TOC.map((sec) => (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        onClick={() => scrollToSection(sec.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-sm text-zinc-200 transition-colors hover:border-amber-400/40 hover:bg-amber-400/10 hover:text-amber-300"
+                      >
+                        <span className="font-serif italic text-amber-400">{sec.num}</span>
+                        <span>{sec.label}</span>
+                      </button>
+                    ))}
+                    {!task && vmChapter && vmEntry && (
+                      <button type="button" onClick={() => selectTopic(vmChapter.key, vmEntry.key)}
+                        className="inline-flex items-center gap-1.5 px-2 py-1.5 text-sm text-zinc-300 hover:text-zinc-100">
+                        <SquareTerminal size={15} /> Linux 虚拟机
+                      </button>
+                    )}
+                  </nav>
 
-              {/* 块 01：原理说明与解析 */}
-              <PrincipleSectionCard
-                explanation={missionTicket.explanation}
-                formulas={missionTicket.formulas}
-              />
-
-              {/* 块 02：协议原理动效演示 */}
-              <section
-                id="netlab-sec-uml"
-                className="scroll-mt-20 space-y-4 rounded-xl border border-zinc-800/85 bg-zinc-900/55 p-5 sm:p-6"
-              >
-                <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-3">
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-serif text-lg italic text-amber-400">02</span>
-                    <h2 className="text-base font-semibold text-zinc-100">
-                      协议原理动效演示（双动画切换）
-                    </h2>
-                  </div>
-                  <CollapseButton
-                    collapsed={umlCollapsed}
-                    onToggle={() => setUmlCollapsed((c) => !c)}
+                  {/* 块 01：原理说明与解析 */}
+                  <PrincipleSectionCard
+                    explanation={missionTicket.explanation}
+                    formulas={missionTicket.formulas}
                   />
-                </div>
-                {!umlCollapsed ? (
-                  <ProtocolAnimationStage
-                    topicKey={activeTopic.key}
-                    passed={evaluation.passed}
-                  />
-                ) : null}
-              </section>
 
-              {/* 块 03：分级故障工单、实时检查点与渐进线索 */}
-              <GuideSectionCard
-                tier={activeTier}
-                ticketCode={missionTicket.ticketCode}
-                missionBrief={missionTicket.missionBrief}
-                slaTargets={missionTicket.slaTargets}
-                hints={missionTicket.hints}
-                hintLevelUsed={hintLevelUsed}
-                onUnlockHint={setHintLevelUsed}
-                checks={evaluation.checks}
-              />
+                  {/* 块 02：协议原理动效演示 */}
+                  <section
+                    id="netlab-sec-uml"
+                    className="scroll-mt-20 space-y-4 rounded-xl border border-zinc-800/85 bg-zinc-900/55 p-5 sm:p-6"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-serif text-lg italic text-amber-400">02</span>
+                        <h2 className="text-base font-semibold text-zinc-100">
+                          协议原理动效演示（双动画切换）
+                        </h2>
+                      </div>
+                      <CollapseButton
+                        collapsed={umlCollapsed}
+                        onToggle={() => setUmlCollapsed((c) => !c)}
+                      />
+                    </div>
+                    {!umlCollapsed ? (
+                      <ProtocolAnimationStage
+                        topicKey={activeTopic.key}
+                        passed={evaluation.passed}
+                      />
+                    ) : null}
+                  </section>
+
+                  {/* 块 03：分级故障工单、实时检查点与渐进线索 */}
+                  <GuideSectionCard
+                    tier={activeTier}
+                    ticketCode={missionTicket.ticketCode}
+                    missionBrief={missionTicket.missionBrief}
+                    slaTargets={missionTicket.slaTargets}
+                    hints={missionTicket.hints}
+                    hintLevelUsed={hintLevelUsed}
+                    onUnlockHint={setHintLevelUsed}
+                    checks={evaluation.checks}
+                  />
+                </>
+              )}
 
               {/* 块 04：虚拟仿真操作台 + 因果对比复盘 + 变式追问 + 记忆闪卡 */}
-              <OperationAndSubmitSection
+              {!(task && vmTopic) && <OperationAndSubmitSection
                 key={`${activeTopic.key}-${activeTier}`}
                 topicKey={activeTopic.key}
                 tier={activeTier}
@@ -733,27 +868,30 @@ export function NetLabPage() {
                 submittedResult={submittedResult}
                 hintLevelUsed={hintLevelUsed}
                 isSandbox={activeTopic.is_sandbox}
+                reviewOnly={!!vmTopic}
+                includeChallenge={!task}
+                submitDisabled={Boolean(task && (taskSubmitting || evaluation === EMPTY_EVAL))}
                 savedStars={overview?.progress_map[activeTopic.key]?.stars ?? 0}
                 hasNextTopic={!!nextTarget}
-                onSubmit={handleSaveProgress}
-                onChallengeMastered={() => void loadOverview(previewTier)}
+                onSubmit={() => void handleSaveProgress(evaluation)}
+                onChallengeMastered={() => void loadOverview()}
                 onNextTopic={handleGoNextTopic}
               >
                 {renderLabCanvas()}
-              </OperationAndSubmitSection>
+              </OperationAndSubmitSection>}
             </div>
           ) : null}
         </main>
       </div>
 
-      {activeChapter ? (
+      {!task && activeChapter ? (
         <ChapterQuizModal
           chapterKey={activeChapter.key}
           tier={activeTier}
           styleMode={styleMode}
           open={quizOpen}
           onClose={() => setQuizOpen(false)}
-          onSubmitted={() => void loadOverview(previewTier)}
+          onSubmitted={() => void loadOverview()}
         />
       ) : null}
 
@@ -761,7 +899,7 @@ export function NetLabPage() {
         open={tierModalOpen}
         styleMode={styleMode}
         onClose={() => setTierModalOpen(false)}
-        onUpdated={() => void loadOverview(previewTier)}
+        onUpdated={() => void loadOverview()}
       />
     </div>
   );

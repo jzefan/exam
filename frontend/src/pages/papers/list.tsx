@@ -13,7 +13,7 @@ export function PaperListPage() {
     <div className="space-y-6">
       <PageIntroHeader
         title="试卷列表"
-        description="统一管理手工与导入试卷，并支持复用出新卷"
+        description="管理手工与导入试卷，支持复用组卷"
         actions={
           <>
             <Button variant="outline" className="h-9 w-fit shrink-0 px-4 font-medium" onClick={() => navigate("/exams/create")}>

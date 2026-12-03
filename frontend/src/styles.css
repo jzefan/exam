@@ -1446,6 +1446,23 @@ pre.rounded-md {
   filter: blur(0px);
 }
 
+/* 问卷切题时保留导航位置，只移动新题内容。 */
+@media (prefers-reduced-motion: no-preference) {
+  .survey-question-transition {
+    animation: survey-question-enter 200ms cubic-bezier(0.25, 1, 0.5, 1) both;
+    --survey-question-offset: 8px;
+  }
+
+  .survey-question-transition[data-direction="backward"] {
+    --survey-question-offset: -8px;
+  }
+}
+
+@keyframes survey-question-enter {
+  from { opacity: 0; transform: translateX(var(--survey-question-offset)); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
 /* 等待状态 — 像素网格 loader（components/ui/pixel-loader.tsx）
    每格的点亮延迟由组件按波前算出、写成行内 animation；这里只放关键帧与文案流光。 */
 

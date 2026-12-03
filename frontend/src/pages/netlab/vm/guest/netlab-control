@@ -1,0 +1,31 @@
+#!/bin/sh
+# ttyS1 is independent of the student's interactive shell on ttyS0.
+stty raw -echo
+echo READY
+while read -r operation request argument; do
+    if [ "$operation" = SIZE ]; then
+        stty -F /dev/ttyS0 cols "$request" rows "$argument"
+        continue
+    fi
+    [ "$operation" = CHECK ] || continue
+    first=0
+    second=0
+    case "$argument" in
+        ch01_vm)
+            [ -f /tmp/lo.txt ] && grep -Eq 'inet 127\.0\.0\.1/8 .* lo' /tmp/lo.txt && first=1
+            if [ -f /tmp/ping.txt ] && grep -Eq 'bytes from 127\.0\.0\.1' /tmp/ping.txt &&
+                grep -Eq '2 packets transmitted, 2 (packets )?received' /tmp/ping.txt; then second=1; fi
+            ;;
+        ch04_vm)
+            ip -4 addr show dev eth0 | grep -q 'inet 192\.0\.2\.10/24 ' && first=1
+            ip route show | grep -Eq '^198\.51\.100\.0/24 via 192\.0\.2\.1 dev eth0( |$)' && second=1
+            ;;
+        ch06_vm)
+            if body=$(curl -fsS --max-time 3 http://127.0.0.1:8080/) &&
+                [ "$body" = 'Hello NetLab' ]; then first=1; fi
+            [ -f /tmp/page.txt ] && [ "$(cat /tmp/page.txt)" = 'Hello NetLab' ] && second=1
+            ;;
+        *) continue ;;
+    esac
+    echo "RESULT $request $first $second"
+done

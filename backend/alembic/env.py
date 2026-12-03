@@ -21,6 +21,9 @@ from app.models import Base
 # Import all models so Alembic can detect them
 from app.chaoxing.models import ExternalExam, ExternalCandidate, ExternalItem, ExternalAudit, ChaoxingReadSnapshot  # noqa: F401
 from app.chaoxing.credentials import ChaoxingCredential  # noqa: F401
+from app.surveys.models import Survey, SurveyResponse  # noqa: F401
+from app.netlab.models import NetLabTask, NetLabTaskSubmission  # noqa: F401
+from app.teacher_courses.models import CourseSemester  # noqa: F401
 from app.grading.models import GradingTask  # noqa: F401
 from app.auth.models import User  # noqa: F401
 from app.notifications.models import Notification  # noqa: F401

@@ -222,7 +222,7 @@ export function Layout() {
       ? "阅卷中心"
       : isActive("/students")
         ? "学生管理"
-        : "工作台";
+        : isActive("/surveys") ? "问卷" : "工作台";
   const isGradingTaskFocused =
     isTeacherWorkspace &&
     location.pathname === "/grading" &&
@@ -239,6 +239,24 @@ export function Layout() {
     closeMobileMenu();
     navigate(path);
   };
+
+  const labNavItem = (isTeacher || isAdmin) && (
+    <NavigationMenuItem>
+      <NavigationMenuLink
+        className={cn(
+          navigationMenuTriggerStyle(),
+          isActive("/labs") && "bg-accent/50 text-accent-foreground",
+        )}
+        onClick={(event: React.MouseEvent) => {
+          event.preventDefault();
+          navigate("/labs");
+        }}
+      >
+        <Network size={16} className="mr-1.5" />
+        {isTeacherWorkspace ? "实训中心" : "实训列表"}
+      </NavigationMenuLink>
+    </NavigationMenuItem>
+  );
 
   return (
     // Keep a single viewport-height utility: h-screen wins over h-dvh in the
@@ -340,26 +358,7 @@ export function Layout() {
                   </NavigationMenuItem>
                 )}
 
-                {/* ---- 网络实训 (独立模块，教师、管理员) ---- */}
-                {(isTeacher || isAdmin) && (
-                  <NavigationMenuItem>
-                    <NavigationMenuLink
-                      className={cn(
-                        navigationMenuTriggerStyle(),
-                        isActive("/netlab")
-                          ? "bg-accent/50 text-accent-foreground"
-                          : "",
-                      )}
-                      onClick={(e: React.MouseEvent) => {
-                        e.preventDefault();
-                        navigate("/netlab");
-                      }}
-                    >
-                      <Network size={16} className="mr-1.5" />
-                      网络实训
-                    </NavigationMenuLink>
-                  </NavigationMenuItem>
-                )}
+                {!isTeacherWorkspace && labNavItem}
 
                 {/* ---- 阅卷中心 (教师、管理员) ---- */}
                 {(isTeacher || isAdmin) && (
@@ -381,6 +380,22 @@ export function Layout() {
                     </NavigationMenuLink>
                   </NavigationMenuItem>
                 )}
+
+                {isTeacherWorkspace && (
+                  <NavigationMenuItem>
+                    <NavigationMenuLink
+                      asChild
+                      className={cn(
+                        navigationMenuTriggerStyle(),
+                        isActive("/surveys") && "bg-accent/50 text-accent-foreground",
+                      )}
+                    >
+                      <Link to="/surveys"><ClipboardList size={16} className="mr-1.5" />问卷</Link>
+                    </NavigationMenuLink>
+                  </NavigationMenuItem>
+                )}
+
+                {isTeacherWorkspace && labNavItem}
 
                 {isTeacherWorkspace && (
                   <NavigationMenuItem>
@@ -860,10 +875,11 @@ export function Layout() {
           aria-label="教师主要导航"
           className="shrink-0 border-t border-border bg-background pb-[env(safe-area-inset-bottom)] md:hidden"
         >
-          <div className="grid min-h-14 grid-cols-4">
+          <div className="grid min-h-14 grid-cols-5">
             {[
               { to: "/dashboard", label: "工作台", icon: LayoutDashboard, active: location.pathname === "/" || location.pathname === "/dashboard" },
               { to: "/courses", label: "课程", icon: LibraryBig, active: coursesNavActive },
+              { to: "/surveys", label: "问卷", icon: ClipboardList, active: isActive("/surveys") },
               { to: "/grading", label: "阅卷", icon: FileCheck, active: isActive("/grading") },
               { to: "/students", label: "学生", icon: GraduationCap, active: isActive("/students") },
             ].map(({ to, label, icon: Icon, active }) => (

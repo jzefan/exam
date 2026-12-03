@@ -25,6 +25,70 @@ from app.uploads import router as uploads
 
 
 @pytest.mark.asyncio
+async def test_classroom_uses_the_selected_login_role(client, db_session):
+    await seed_permissions(db_session)
+    await seed_roles(db_session)
+    org = Organization(name="Classroom Roles School", type="school", is_active=True)
+    db_session.add(org)
+    await db_session.flush()
+
+    teacher = await create_user(db_session, UserCreate(
+        username="classroom-dual-role", email="classroom-dual-role@example.com", password="testpass123",
+        full_name="课堂教师", org_id=org.id, role_names=["teacher", "student"],
+    ))
+    student = await create_user(db_session, UserCreate(
+        username="classroom-role-student", email="classroom-role-student@example.com", password="testpass123",
+        full_name="课堂学生", org_id=org.id, role_name="student",
+    ))
+    course = KnowledgePoint(name="课堂身份验证课程", owner_id=teacher.id)
+    db_session.add_all([course, TeacherStudent(teacher_id=teacher.id, student_id=student.id)])
+    await db_session.commit()
+    student_id = student.id
+
+    async def select_role(role_name):
+        login = await client.post("/api/auth/login", json={"username": teacher.username, "password": "testpass123"})
+        assert login.status_code == 200 and login.json()["requires_role_selection"]
+        response = await client.post("/api/auth/login/select-role", json={
+            "selection_token": login.json()["selection_token"], "role_name": role_name,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["user"]["primary_org"]["role_name"] == role_name
+        # The test client reuses its DB session across requests.
+        await db_session.refresh(teacher)
+        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+    teacher_auth = await select_role("teacher")
+    payload = {
+        "category": "practice", "title": "课堂身份验证练习", "course_kp_id": str(course.id),
+        "student_ids": [str(student_id)], "first_question": {"source": "manual", "question": {
+            "type": "short_answer", "title": "请说明原因", "content": {"text": "请说明原因"},
+            "answer": {"points": ["参考答案"]}, "score": 2, "difficulty": 1,
+        }},
+    }
+    created = await client.post("/api/exams/classroom", headers=teacher_auth, json=payload)
+    assert created.status_code == 201, created.text
+    exam_id = created.json()["id"]
+    staff_url = f"/api/exams/{exam_id}"
+
+    classroom = await client.get(f"{staff_url}/classroom", headers=teacher_auth)
+    assert classroom.status_code == 200, classroom.text
+    assert classroom.json()["exam"]["id"] == exam_id
+    assert (await client.get(f"{staff_url}/analysis", headers=teacher_auth)).status_code == 200
+    assert exam_id in {exam["id"] for exam in (await client.get("/api/exams", headers=teacher_auth)).json()}
+
+    student_session = await select_role("student")
+    assert (await client.get(f"{staff_url}/classroom", headers=student_session)).status_code == 403
+    assert (await client.get(f"{staff_url}/analysis", headers=student_session)).status_code == 403
+    assert (await client.post("/api/exams/classroom", headers=student_session, json=payload)).status_code == 403
+    assert (await client.patch(f"{staff_url}/status", headers=student_session, json={"status": "closed"})).status_code == 404
+
+    student_auth = {"Authorization": f"Bearer {create_access_token(student_id, 'student')}"}
+    assert (await client.get(f"/api/student/exams/{exam_id}/classroom", headers=student_auth)).status_code == 200
+    assert (await client.get(f"{staff_url}/classroom", headers=student_auth)).status_code == 403
+    assert (await client.get(f"{staff_url}/analysis", headers=student_auth)).status_code == 403
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("category,course_tab", [("practice", "assignments"), ("exam", "exams")])
 async def test_classroom_questions_are_published_and_submitted_individually(
     client, db_session, category, course_tab,
@@ -102,6 +166,7 @@ async def test_classroom_questions_are_published_and_submitted_individually(
     if category == "practice":
         feedback = (await student_state())["question_feedback"][0]
         assert feedback["grading_state"] == "waiting" and feedback["score_awarded"] is None
+        assert feedback["answer_content"] == {"value": True}
         assert await db_session.scalar(select(GradingTask.id)) is None
     assert (await client.get(f"{student_url}/result", headers=student_auth)).status_code == 409
 
@@ -141,7 +206,12 @@ async def test_classroom_questions_are_published_and_submitted_individually(
     close_url = teacher_url if category == "exam" else f"{teacher_url}/status"
     closed = await client.patch(close_url, headers=teacher_auth, json={"status": "closed"})
     assert closed.status_code == 200, closed.text
-    assert (await student_state())["open"] is False
+    finished_state = await student_state()
+    assert finished_state["open"] is False
+    if category == "practice":
+        assert {item["question_id"]: item["answer_content"] for item in finished_state["question_feedback"]} == {
+            first_id: {"value": True}, second_id: {"value": True}, third_id: {"value": True},
+        }
     assert (await submit(str(uuid.uuid4()))).status_code == 410
     assert (await client.post(f"{teacher_url}/classroom/questions", headers=teacher_auth, json=bank_payload)).status_code == 409
     result = await client.get(f"{student_url}/result", headers=student_auth)
@@ -261,7 +331,11 @@ async def test_classroom_grades_student_evidence_and_keeps_teacher_feedback(clie
     })
     assert submitted.status_code == 200, submitted.text
     assert queued == []
-    assert (await client.get(state_url, headers=student_auth)).json()["question_feedback"][0]["grading_state"] == "waiting"
+    waiting = await client.get(state_url, headers=student_auth)
+    feedback = waiting.json()["question_feedback"][0]
+    assert feedback["grading_state"] == "waiting"
+    assert feedback["answer_content"] == answer_content
+    assert "仅教师可见参考答案" not in waiting.text
     settings_url = f"{exam_url}/classroom/ai-grading"
     default_settings = (await client.get(f"{exam_url}/classroom", headers=teacher_auth)).json()["ai_grading"]
     assert default_settings == {"enabled": False, "prompt": ""}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -47,8 +47,10 @@ const manualDraft: IQuestion = {
 };
 
 export function ClassroomQuestionEditor({
-  bankName, courseId, courseName, title, publishing, publishLabel, onPublish, onCancel,
+  heading, description, bankName, courseId, courseName, title, publishing, publishLabel, onPublish, onCancel,
 }: {
+  heading?: ReactNode;
+  description?: ReactNode;
   bankName?: string;
   courseId?: string | null;
   courseName?: string;
@@ -123,12 +125,16 @@ export function ClassroomQuestionEditor({
   );
 
   return (
-    <Tabs defaultValue="manual">
-      <TabsList aria-label="出题方式">
-        <TabsTrigger value="manual">手动出题</TabsTrigger>
-        <TabsTrigger value="bank">题库选题</TabsTrigger>
-        <TabsTrigger value="ai">AI 出题</TabsTrigger>
-      </TabsList>
+    <Tabs defaultValue="manual" className="@container">
+      <div className="flex flex-wrap items-center gap-2 @sm:grid @sm:grid-cols-[minmax(max-content,1fr)_auto_minmax(0,1fr)]">
+        {heading}
+        <TabsList aria-label="出题方式" className="mx-auto @sm:col-start-2">
+          <TabsTrigger className="px-2 @sm:px-3" value="manual">手动出题</TabsTrigger>
+          <TabsTrigger className="px-2 @sm:px-3" value="bank">题库选题</TabsTrigger>
+          <TabsTrigger className="px-2 @sm:px-3" value="ai">AI 出题</TabsTrigger>
+        </TabsList>
+      </div>
+      {description}
       <TabsContent value="manual" forceMount className="data-[state=inactive]:hidden">
         {renderEditor(manualDraft, "manual")}
       </TabsContent>

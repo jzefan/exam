@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Search, Check, Upload, Plus, Users, ChevronDown } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -60,6 +61,7 @@ export function ClassStudentSelector({
   defaultClassIds,
   semesterOptions,
   onSemesterChange,
+  studentPicker,
 }: {
   selectedIds: string[];
   onChange: (ids: string[]) => void;
@@ -81,12 +83,20 @@ export function ClassStudentSelector({
    * 宿主用它决定发布时把作业归档到哪个学期；没选过就用宿主自己的默认学期。
    */
   onSemesterChange?: (semesterId: string | null) => void;
+  studentPicker?: {
+    id: string;
+    container: HTMLElement | null;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+  };
 }) {
   const [supplementMode, setSupplementMode] = useState<SupplementMode>("import");
   const [isSupplementCollapsed, setIsSupplementCollapsed] = useState(defaultSupplementCollapsed);
-  const [isStudentPickerOpen, setIsStudentPickerOpen] = useState(
+  const [localPickerOpen, setLocalPickerOpen] = useState(
     () => !defaultClassIds || defaultClassIds.length === 0,
   );
+  const isStudentPickerOpen = studentPicker?.open ?? localPickerOpen;
+  const setIsStudentPickerOpen = studentPicker?.onOpenChange ?? setLocalPickerOpen;
   const [search, setSearch] = useState("");
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>("__all__");
   const [users, setUsers] = useState<StudentRecord[]>([]);
@@ -182,13 +192,13 @@ export function ClassStudentSelector({
       .filter((user) => user.class_id && classIdSet.has(user.class_id))
       .map((user) => user.id);
     if (autoIds.length === 0) {
-      setIsStudentPickerOpen(true);
+      setLocalPickerOpen(true);
       return;
     }
 
     didAutoSelectClassesRef.current = true;
     onChange(autoIds);
-    setIsStudentPickerOpen(false);
+    setLocalPickerOpen(false);
   }, [defaultClassIds, onChange, selectedIds.length, users]);
 
   const normalizedSearch = search.trim().toLowerCase();
@@ -532,6 +542,30 @@ export function ClassStudentSelector({
     { key: "manual", label: "手动添加", icon: <Plus data-icon="inline-start" /> },
   ];
 
+  const pickerContainer = studentPicker?.container;
+  const placePicker = (content: ReactNode) => pickerContainer ? createPortal(content, pickerContainer) : content;
+  const pickerToggle = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      aria-expanded={isStudentPickerOpen}
+      aria-controls={studentPicker?.id}
+      onClick={() => setIsStudentPickerOpen(!isStudentPickerOpen)}
+    >
+      <Users data-icon="inline-start" />
+      {isStudentPickerOpen ? "收起学生列表" : selectedIds.length ? "调整学生" : "选择学生"}
+    </Button>
+  );
+  const clearSelection = (
+    <Button type="button" variant="ghost" size="sm" onClick={() => {
+      onChange([]);
+      setIsStudentPickerOpen(true);
+    }}>
+      清空选择
+    </Button>
+  );
+
   return (
     <div className="flex flex-col gap-5">
       {selectedIds.length > 0 ? (
@@ -550,33 +584,17 @@ export function ClassStudentSelector({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setIsStudentPickerOpen((value) => !value)}
-            >
-              <Users data-icon="inline-start" />
-              {isStudentPickerOpen ? "收起学生列表" : "调整学生"}
-            </Button>
-            {isStudentPickerOpen && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  onChange([]);
-                  setIsStudentPickerOpen(true);
-                }}
-              >
-                清空选择
-              </Button>
-            )}
+            {pickerToggle}
+            {!studentPicker && isStudentPickerOpen ? clearSelection : null}
           </div>
         </div>
       ) : (
-        <div className="rounded-xl bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+        <div className={cn(
+          "rounded-xl bg-muted/30 px-4 py-3 text-xs text-muted-foreground",
+          studentPicker && "flex flex-col items-start gap-2",
+        )}>
           {emptySummaryText}
+          {studentPicker ? pickerToggle : null}
         </div>
       )}
 
@@ -634,16 +652,22 @@ export function ClassStudentSelector({
         </div>
       )}
 
-      {isStudentPickerOpen && (
+      {(studentPicker ? pickerContainer : isStudentPickerOpen) && placePicker(
         <>
       <div data-testid="student-picker" className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1">
-          <p className="text-sm font-semibold text-foreground">按班级选择</p>
-          <p className="text-xs text-muted-foreground">优先从班级中批量选择学生，其它方式作为补充。</p>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-semibold text-foreground">按班级选择</p>
+            <p className="text-xs text-muted-foreground">优先从班级中批量选择学生，其它方式作为补充。</p>
+          </div>
+          {studentPicker && selectedIds.length ? clearSelection : null}
         </div>
 
         <div className="flex h-[420px] overflow-hidden rounded-xl border border-border bg-background">
-          <div className="w-40 shrink-0 overflow-y-auto border-r border-border bg-muted/25 py-2">
+          <div className={cn(
+            "w-40 shrink-0 overflow-y-auto border-r border-border bg-muted/25 py-2",
+            studentPicker && "w-[clamp(6rem,22%,10rem)]",
+          )}>
             <div className="flex flex-col gap-1">
               {classGroups.map((group) => (
                 <button
@@ -713,7 +737,12 @@ export function ClassStudentSelector({
                   {normalizedSearch ? "没有匹配的学生" : "暂无学生"}
                 </div>
               ) : (
-                <div data-student-grid="true" className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+                <div data-student-grid="true" className={cn(
+                  "grid gap-2",
+                  studentPicker
+                    ? "grid-cols-[repeat(auto-fill,minmax(min(100%,11.5rem),1fr))]"
+                    : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
+                )}>
                   {visibleUsers.map((u) => {
                     const isSelected = selectedSet.has(u.id);
                     return (
@@ -738,7 +767,11 @@ export function ClassStudentSelector({
                           {isSelected && <Check className="size-3" />}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className={cn("truncate text-sm font-medium", isSelected && "text-primary")}>{u.full_name}</p>
+                          <p className={cn(
+                            "text-sm font-medium",
+                            studentPicker ? "[overflow-wrap:anywhere]" : "truncate",
+                            isSelected && "text-primary",
+                          )}>{u.full_name || u.username}</p>
                           <p className="truncate text-xs text-muted-foreground">{u.phone || u.username}</p>
                         </div>
                       </button>

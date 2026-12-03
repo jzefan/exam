@@ -728,7 +728,7 @@ export function QuestionList() {
       });
       toast({
         title: `已清空 ${result.deleted} 道题目`,
-        description: `硬删除 ${result.hard_deleted} 道，软删除 ${result.soft_deleted} 道。`,
+        description: "已用于考试或练习的题目仍可在记录中查看。",
       });
       setActiveQuestionBankId(clearedBankId);
       rebuildFilters(search, clearedBankId, activeKnowledgePointId, activeTypes, activeDifficulties, activeTagIds, allTagsSelected);
@@ -2033,7 +2033,7 @@ export function QuestionList() {
           <Alert className="flex items-start gap-3 border-destructive/30 bg-destructive/5 text-destructive [&>svg]:static [&>svg]:translate-y-0">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <AlertDescription className="text-sm leading-6">
-              请务必小心：从未被考试或练习使用过的题目会被硬删除，已被使用过的题目会软删除以保留历史记录。此操作不能撤销。
+              已用于考试或练习的题目仍可在原记录中查看。此操作不可撤销。
             </AlertDescription>
           </Alert>
           <AlertDialogFooter>

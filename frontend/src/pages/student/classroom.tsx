@@ -3,6 +3,7 @@ import axios from "axios";
 import { useOne } from "@refinedev/core";
 import { Link, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { CodeBlock } from "@/components/ui/code-block";
 import { LatexText } from "@/components/ui/latex-text";
 import { apiClient } from "@/lib/api";
 import { clearDraft, getDraft, setDraft } from "@/lib/exam-draft";
@@ -10,6 +11,7 @@ import { useExamPrincipal } from "@/hooks/use-exam-principal";
 import { hasAnswerContent } from "@/hooks/use-exam-taking";
 import type { IExamQuestionForStudent } from "@/types";
 import { QuestionRenderer } from "./components/question-renderer";
+import { SubmittedAnswer } from "./components/submitted-answer";
 
 interface ClassroomState {
   title: string;
@@ -25,6 +27,7 @@ interface ClassroomFeedback {
   question_id: string;
   order: number;
   title: string;
+  answer_content?: Record<string, unknown>;
   grading_state: "waiting" | "pending" | "failed" | "graded";
   score_awarded: number | null;
   total_score: number | null;
@@ -34,12 +37,30 @@ interface ClassroomFeedback {
   suggestions: string[];
 }
 
+function ClassroomSubmittedAnswer({ answer }: { answer: Record<string, unknown> }) {
+  const code = typeof answer.code === "string" ? answer.code : "";
+  const language = typeof answer.language === "string" ? answer.language : undefined;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-1 text-sm">
+      <p className="font-medium">我的答案</p>
+      <SubmittedAnswer answer={answer} className="whitespace-pre-wrap break-words text-muted-foreground" zoomableImages>
+        {code.trim() ? (
+          <div className="overflow-x-auto rounded-md bg-muted/40 p-2">
+            <CodeBlock code={code} language={language} />
+          </div>
+        ) : undefined}
+      </SubmittedAnswer>
+    </div>
+  );
+}
+
 function QuestionFeedback({ items }: { items: ClassroomFeedback[] }) {
   if (!items.length) return null;
   return (
     <section aria-labelledby="classroom-feedback" className="flex flex-col gap-3">
       <h2 id="classroom-feedback" className="text-base font-semibold">已提交题目的反馈</h2>
-      <ul className="divide-y rounded-lg border bg-card">
+      <ul className="divide-y divide-border/70 rounded-lg bg-card">
         {items.map((item) => (
           <li key={item.question_id} className="flex flex-col gap-2 p-4">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -50,6 +71,7 @@ function QuestionFeedback({ items }: { items: ClassroomFeedback[] }) {
                     : item.score_awarded === null ? "已评分" : `${item.score_awarded} / ${item.total_score} 分`}
               </p>
             </div>
+            {item.answer_content ? <ClassroomSubmittedAnswer answer={item.answer_content} /> : null}
             {item.teacher_comment ? (
               <div className="flex flex-col gap-1 text-sm">
                 <p className="font-medium">教师评语</p>
@@ -108,7 +130,7 @@ function ClassroomAnswer({ examId, question, onSubmitted }: {
   }
 
   return (
-    <section className="space-y-4 rounded-lg border bg-card p-4 sm:p-6" aria-label={`第 ${question.order + 1} 题`}>
+    <section className="flex flex-col gap-4 rounded-lg bg-card p-4 sm:p-6" aria-label={`第 ${question.order + 1} 题`}>
       <h2 className="text-sm font-medium text-muted-foreground">第 {question.order + 1} 题 · {question.score} 分</h2>
       <QuestionRenderer question={question} answer={answer} classroomAttachments={{ onPendingChange: setUploading }} onChange={(value) => {
         setAnswer(value);
@@ -155,7 +177,7 @@ export function ClassroomStudentPage() {
           {query.isError ? "无法加载课堂活动。" : "正在加载课堂活动…"}
         </p>
       ) : !result.open ? (
-        <section className="space-y-3 rounded-lg border bg-card p-4 sm:p-6">
+        <section className="flex flex-col items-start gap-3 rounded-lg bg-card p-4 sm:p-6">
           <p role="status" className="text-sm">课堂活动已结束。</p>
           {submittedCount > 0 ? <Button asChild variant="outline"><Link to={`/my-exams/${id}/result`}>查看结果</Link></Button> : null}
         </section>
@@ -165,7 +187,7 @@ export function ClassroomStudentPage() {
           void query.refetch();
         }} />
       ) : (
-        <p role="status" className="rounded-lg border bg-card p-4 text-sm sm:p-6">已提交，等待老师发布下一题。</p>
+        <p role="status" className="rounded-lg bg-card p-4 text-sm sm:p-6">已提交，等待老师发布下一题。</p>
       )}
       <QuestionFeedback items={result?.question_feedback ?? []} />
     </main>

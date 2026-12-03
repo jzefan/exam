@@ -532,7 +532,7 @@ export function QuestionReplacementDialog({
                             : "已生成 AI 候选题。"
                           : loadingMode
                             ? "正在准备候选题..."
-                            : "点击题库换题或 AI 换题后，在这里预览新题。"}
+                            : "选择换题方式后预览新题"}
                       </p>
                     </div>
                     <Button
@@ -559,7 +559,7 @@ export function QuestionReplacementDialog({
                     <div className="flex h-full min-h-[320px] items-center justify-center rounded-lg border border-dashed border-border/70 px-6 text-center text-sm leading-6 text-muted-foreground">
                       {loadingMode
                         ? "正在准备候选题，请稍候。"
-                        : "尚未生成候选题。请选择题库换题查找现有题，或选择 AI 换题生成新题。"}
+                        : "请选择题库换题或 AI 换题"}
                     </div>
                   )}
                 </div>
@@ -570,9 +570,6 @@ export function QuestionReplacementDialog({
                   <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3">
                     <div>
                       <p className="text-sm font-semibold text-foreground">原题</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        默认不展开，仅用于对照题干和选项。
-                      </p>
                     </div>
                     <Button
                       type="button"

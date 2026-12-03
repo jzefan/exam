@@ -165,4 +165,4 @@ async def run():
                 continue
         except Exception:
             logger.warning("Chaoxing grading queue temporarily unavailable")
-        await asyncio.sleep(2)
+        await asyncio.sleep(15)

@@ -1,19 +1,19 @@
-import { useState } from "react";
+import { useId, useState, type PointerEvent as ReactPointerEvent } from "react";
 import axios from "axios";
 import { useOne } from "@refinedev/core";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageIntroHeader } from "@/components/ui/page-intro-header";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { apiClient } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type { IExam, IExamQuestion } from "@/types";
 import { ClassroomQuestionEditor, type ClassroomQuestion } from "./classroom-question-editor";
-import { ClassroomGradingDialog } from "./classroom-grading-dialog";
 import { ClassStudentSelector, type StudentSemesterOption } from "./components/ClassStudentSelector";
 
 export interface ClassroomNavigationState {
@@ -42,6 +42,20 @@ interface ClassroomTeacherState {
 function classroomErrorMessage(error: unknown, fallback: string) {
   const detail = axios.isAxiosError(error) ? error.response?.data?.detail : null;
   return typeof detail === "string" ? detail : fallback;
+}
+
+function classroomAccessError(error: unknown) {
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+  switch (status) {
+    case 401:
+      return "登录已失效，请重新登录。";
+    case 403:
+      return classroomErrorMessage(error, "当前登录身份无权查看课堂活动。");
+    case 404:
+      return "找不到此课堂活动，或当前账号无权查看。";
+    default:
+      return null;
+  }
 }
 
 function ClassroomAIGradingSettings({ examId, settings, refresh }: {
@@ -73,7 +87,7 @@ function ClassroomAIGradingSettings({ examId, settings, refresh }: {
   }
 
   return (
-    <form aria-label="AI 自动评分设置" className="flex flex-col gap-3 rounded-lg border bg-card p-4"
+    <form aria-label="AI 自动评分设置" className="flex flex-col gap-3 rounded-lg bg-card p-4"
       onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <div className="flex items-center justify-between gap-4">
         <div className="flex flex-col gap-1">
@@ -111,12 +125,32 @@ export function ClassroomCreatePage() {
   const state = (useLocation().state ?? {}) as ClassroomNavigationState;
   const backTo = state.backTo ?? "/courses";
   const category = state.category ?? "practice";
+  const isPractice = category === "practice";
   const label = category === "exam" ? "考试" : "练习";
   const [title, setTitle] = useState(() => state.courseName ? `${state.courseName}课堂${label}` : "");
   const [studentIds, setStudentIds] = useState<string[]>([]);
+  const [studentPickerOpen, setStudentPickerOpen] = useState(false);
+  const [studentPickerContainer, setStudentPickerContainer] = useState<HTMLDivElement | null>(null);
+  const studentPickerId = useId();
   const [semesterId, setSemesterId] = useState(state.courseSemesterId);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function closePickerAfterPointer(event: ReactPointerEvent<HTMLElement>) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const document = event.currentTarget.ownerDocument;
+    const pointerId = event.pointerId;
+    const controller = new AbortController();
+    const finish = (release: PointerEvent) => {
+      if (release.pointerId !== pointerId) return;
+      controller.abort();
+      // Let the editor receive the click before removing space above it.
+      if (release.type === "pointerup") requestAnimationFrame(() => setStudentPickerOpen(false));
+    };
+    const options = { capture: true, signal: controller.signal };
+    document.addEventListener("pointerup", finish, options);
+    document.addEventListener("pointercancel", finish, options);
+  }
 
   async function publish(question: ClassroomQuestion) {
     if (publishing) return;
@@ -147,26 +181,52 @@ export function ClassroomCreatePage() {
     <div className="space-y-5">
       <PageIntroHeader title={`逐题发布${label}`} backLabel={state.backLabel ?? "返回课程"} onBack={() => navigate(backTo)} />
       {state.courseKpId ? (
-        <>
-          <div className="space-y-2">
-            <Label htmlFor="classroom-title">{label}名称</Label>
-            <Input id="classroom-title" className="max-w-lg" value={title} maxLength={200}
-              onChange={(event) => setTitle(event.target.value)} />
+        <div className={cn(
+          "grid items-start gap-6",
+          isPractice && "lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-8",
+        )}>
+          <div className={cn("flex min-w-0 flex-col gap-5", isPractice && "lg:col-start-2 lg:row-start-1")}>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="classroom-title">{label}名称</Label>
+              <Input id="classroom-title" className="max-w-lg" value={title} maxLength={200}
+                onChange={(event) => setTitle(event.target.value)} />
+            </div>
+            <section className="flex flex-col gap-2" aria-label="学生">
+              <h2 className="text-sm font-medium">学生</h2>
+              <ClassStudentSelector selectedIds={studentIds} onChange={setStudentIds}
+                defaultClassIds={state.defaultClassIds} semesterOptions={state.courseSemesters}
+                onSemesterChange={(id) => setSemesterId(id ?? state.courseSemesterId)} defaultSupplementCollapsed
+                studentPicker={isPractice ? {
+                  id: studentPickerId, container: studentPickerContainer,
+                  open: studentPickerOpen, onOpenChange: setStudentPickerOpen,
+                } : undefined} />
+            </section>
           </div>
-          <section className="space-y-2" aria-label="学生">
-            <h2 className="text-sm font-medium">学生</h2>
-            <ClassStudentSelector selectedIds={studentIds} onChange={setStudentIds}
-              defaultClassIds={state.defaultClassIds} semesterOptions={state.courseSemesters}
-              onSemesterChange={(id) => setSemesterId(id ?? state.courseSemesterId)} defaultSupplementCollapsed />
-          </section>
-          <section className="space-y-2 border-t pt-4" aria-label="第一题">
-            <h2 className="text-sm font-medium">第一题</h2>
-            <ClassroomQuestionEditor bankName={state.defaultBankName} courseId={state.courseKpId}
-              courseName={state.courseName} title={title} publishing={publishing} publishLabel="发布第一题"
-              onPublish={(question) => void publish(question)} onCancel={() => navigate(backTo)} />
-            {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-          </section>
-        </>
+          <div className={cn("min-w-0", isPractice && "lg:col-start-1 lg:row-start-1")}>
+            {isPractice ? (
+              <div className={cn(
+                "grid transition-[grid-template-rows,opacity] ease-[cubic-bezier(0.25,1,0.5,1)] motion-reduce:transition-none",
+                studentPickerOpen ? "grid-rows-[1fr] opacity-100 duration-300" : "grid-rows-[0fr] opacity-0 duration-200",
+              )}>
+                <div className="min-h-0 overflow-hidden" inert={!studentPickerOpen}>
+                  <div id={studentPickerId} ref={setStudentPickerContainer} className="flex flex-col gap-4 pb-6" />
+                </div>
+              </div>
+            ) : null}
+            <section className={cn(
+              "flex min-w-0 flex-col gap-2 border-t border-border pt-4",
+              isPractice && "lg:border-t-0 lg:pt-0",
+            )} aria-label="第一题"
+              onPointerDownCapture={studentPickerOpen ? closePickerAfterPointer : undefined}
+              onClickCapture={studentPickerOpen ? () => setStudentPickerOpen(false) : undefined}>
+              <ClassroomQuestionEditor heading={<h2 className="shrink-0 text-sm font-medium">第一题</h2>}
+                bankName={state.defaultBankName} courseId={state.courseKpId}
+                courseName={state.courseName} title={title} publishing={publishing} publishLabel="发布第一题"
+                onPublish={(question) => void publish(question)} onCancel={() => navigate(backTo)} />
+              {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+            </section>
+          </div>
+        </div>
       ) : <p className="text-sm text-muted-foreground">请从课程的练习或考试页面进入逐题发布。</p>}
     </div>
   );
@@ -181,15 +241,17 @@ export function ClassroomTeacherPage() {
     id: `${id}/classroom`,
     queryOptions: {
       enabled: Boolean(id),
-      refetchInterval: (query) => query.state.data?.data.exam.status === "ongoing" ? 4000 : false,
+      retry: (failureCount, error) => !classroomAccessError(error) && failureCount < 3,
+      refetchInterval: (query) => !classroomAccessError(query.state.error)
+        && query.state.data?.data.exam.status === "ongoing" ? 4000 : false,
     },
   });
   const [editorOpen, setEditorOpen] = useState(false);
-  const [gradingQuestion, setGradingQuestion] = useState<IExamQuestion | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const exam = result?.exam;
+  const accessError = classroomAccessError(query.error);
+  const exam = accessError ? undefined : result?.exam;
   const ongoing = exam?.status === "ongoing";
   const backTo = state.backTo ?? (exam?.course_kp_id
     ? `/courses/${exam.course_kp_id}?tab=${exam.category === "exam" ? "exams" : "assignments"}`
@@ -251,37 +313,33 @@ export function ClassroomTeacherPage() {
           {id && exam.category === "practice" && result?.ai_grading ? (
             <ClassroomAIGradingSettings key={id} examId={id} settings={result.ai_grading} refresh={query.refetch} />
           ) : null}
-          <ol className="divide-y rounded-lg border">
+          <ol className="divide-y divide-border/70 rounded-lg bg-card">
             {exam.questions.map((question) => (
               <li key={question.question_id}>
-                <Button type="button" variant="ghost"
-                  className="h-auto w-full flex-wrap justify-between gap-x-4 gap-y-2 whitespace-normal px-4 py-3 text-left"
-                  onClick={() => setGradingQuestion(question)}>
-                  <span className="min-w-0 break-words">第 {question.order + 1} 题 · {question.question_title}</span>
-                  <span className="ml-auto inline-flex items-center gap-2 font-normal text-muted-foreground">
-                    {question.score_override ?? question.question_score} 分 · 已交 {result?.submissions_by_question[question.question_id] ?? 0}/{exam.total_students}
-                    <ChevronRight data-icon="inline-end" aria-hidden="true" />
-                  </span>
+                <Button asChild variant="ghost"
+                  className="h-auto w-full flex-wrap justify-between gap-x-4 gap-y-2 whitespace-normal px-4 py-3 text-left">
+                  <Link to={`questions/${question.question_id}/answers`} state={{ ...state, fromClassroom: true }}>
+                    <span className="min-w-0 break-words">第 {question.order + 1} 题 · {question.question_title}</span>
+                    <span className="ml-auto inline-flex items-center gap-2 font-normal text-muted-foreground">
+                      {question.score_override ?? question.question_score} 分 · 已交 {result?.submissions_by_question[question.question_id] ?? 0}/{exam.total_students}
+                      <ChevronRight data-icon="inline-end" aria-hidden="true" />
+                    </span>
+                  </Link>
                 </Button>
               </li>
             ))}
           </ol>
         </>
       ) : <p role={query.isError ? "alert" : "status"} className="text-sm text-muted-foreground">
-        {query.isError ? "无法加载课堂活动。" : "正在加载课堂活动…"}
+        {query.isError ? (accessError ?? "无法加载课堂活动，请稍后重试。") : "正在加载课堂活动…"}
       </p>}
       {!editorOpen && error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-      {id && gradingQuestion ? (
-        <ClassroomGradingDialog key={gradingQuestion.question_id} examId={id} question={gradingQuestion}
-          onClose={() => setGradingQuestion(null)} />
-      ) : null}
       <Dialog open={editorOpen} onOpenChange={(open) => { if (!publishing) setEditorOpen(open); }}>
         <DialogContent className="max-h-[90dvh] max-w-4xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>发布第 {(exam?.questions.length ?? 0) + 1} 题</DialogTitle>
-            <DialogDescription>发布后，学生可以在当前活动中作答。</DialogDescription>
-          </DialogHeader>
-          <ClassroomQuestionEditor bankName={state.defaultBankName} courseId={exam?.course_kp_id}
+          <ClassroomQuestionEditor
+            heading={<DialogTitle className="shrink-0">发布第 {(exam?.questions.length ?? 0) + 1} 题</DialogTitle>}
+            description={<DialogDescription className="mt-2">发布后，学生可以在当前活动中作答。</DialogDescription>}
+            bankName={state.defaultBankName} courseId={exam?.course_kp_id}
             courseName={state.courseName} title={exam?.title ?? ""} publishing={publishing} publishLabel="发布这道题"
             onPublish={(question) => void publish(question)} onCancel={() => setEditorOpen(false)} />
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}

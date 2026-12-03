@@ -315,7 +315,7 @@ export function KnowledgeCatalogPhotoDialog({
               <div className="space-y-2 p-3">
                 {images.length === 0 ? (
                   <p className="py-10 text-center text-sm text-stone-400">
-                    上传后，图片会按顺序显示在这里。
+                    暂无图片
                   </p>
                 ) : (
                   images.map((image, index) => (
@@ -422,8 +422,8 @@ export function KnowledgeCatalogPhotoDialog({
                     <KnowledgeImportTreePreview
                       emptyText={
                         images.length === 0
-                          ? "左侧上传目录照片后，点击“开始识别”即可在此预览层级。"
-                          : "点击“开始识别”，等待后端识别目录层级。"
+                          ? "上传目录照片后点击“开始识别”"
+                          : "点击“开始识别”提取目录层级"
                       }
                       emptyClassName={
                         images.length > 0
@@ -444,8 +444,7 @@ export function KnowledgeCatalogPhotoDialog({
                   <Loader2 className="h-8 w-8 animate-spin text-primary" />
                   <p className="text-sm font-medium">正在识别目录，请稍候…</p>
                   <p className="max-w-xs text-center text-xs text-stone-500 dark:text-stone-400">
-                    后端会对每张图片进行 OCR 并整理层级，首次识别较慢，通常需要
-                    10 秒至 1 分钟左右。
+                    首次识别通常需要 10 秒至 1 分钟
                   </p>
                 </div>
               )}

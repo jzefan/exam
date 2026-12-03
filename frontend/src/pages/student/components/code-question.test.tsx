@@ -904,7 +904,7 @@ describe("CodeQuestion", () => {
     await user.type(screen.getByLabelText("代码编辑器"), "# update");
 
     expect(screen.queryByText("示例 1")).not.toBeInTheDocument();
-    expect(screen.getByText("代码已更新，请重新运行以查看最新结果。")).toBeInTheDocument();
+    expect(screen.getByText("代码已更新，请重新运行。")).toBeInTheDocument();
   });
 
   it("renders custom run details without sample scoring", async () => {

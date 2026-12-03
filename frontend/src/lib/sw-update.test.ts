@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import { registerServiceWorker } from "./sw-update";
 
-it("waits until the user leaves grading or an exam before applying a deployed update", async () => {
+it("defers a deployed update while grading, taking an exam or using the lab VM", async () => {
   const previousServiceWorker = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
   const previousPath = `${window.location.pathname}${window.location.search}`;
   const worker = {
@@ -36,6 +36,8 @@ it("waits until the user leaves grading or an exam before applying a deployed up
       "/my-exams/exam-1/take?retake=1",
       "/my-exams/exam-1/classroom",
       "/exam-invite/take/exam-1",
+      "/netlab/",
+      "/netlab/tasks/task-1",
     ]) {
       window.history.replaceState({}, "", path);
       window.dispatchEvent(new Event("focus"));

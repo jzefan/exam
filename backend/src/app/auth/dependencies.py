@@ -122,14 +122,18 @@ def require_roles(*role_names: str):
     return Depends(checker)
 
 
-async def user_has_role(db: AsyncSession, user_id: uuid.UUID, *role_names: str) -> bool:
-    """Check if user has any of the given role names via RBAC (for inline checks)."""
+async def get_user_role_names(db: AsyncSession, user_id: uuid.UUID) -> set[str]:
     from app.rbac.models import Role, UserOrganization
 
-    result = await db.execute(
+    roles = await db.scalars(
         select(Role.name)
         .join(UserOrganization, UserOrganization.role_id == Role.id)
         .where(UserOrganization.user_id == user_id)
     )
-    user_roles = {row[0] for row in result.all()}
+    return set(roles)
+
+
+async def user_has_role(db: AsyncSession, user_id: uuid.UUID, *role_names: str) -> bool:
+    """Check if user has any of the given role names via RBAC (for inline checks)."""
+    user_roles = await get_user_role_names(db, user_id)
     return bool(user_roles.intersection(set(role_names)))

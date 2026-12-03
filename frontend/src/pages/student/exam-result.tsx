@@ -512,7 +512,7 @@ export function ExamResultPage() {
                 <div className="flex-1">
                   <p className="font-medium">本题 AI 评分未完成</p>
                   <p className="mt-1 text-[13px] text-destructive/85">
-                    系统在评分过程中遇到错误。你可以重新触发评分，或联系老师人工评分。
+                    评分失败，可重试评分或联系老师处理。
                   </p>
                 </div>
                 <Button

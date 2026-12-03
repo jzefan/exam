@@ -789,7 +789,7 @@ export function AIGeneratePage() {
       {unsavedGuardDialog}
       <PageIntroHeader
         title="AI 智能出题"
-        description="配置题型、难度与知识点，AI 一键生成题目，预览无误后保存到题库"
+        description="配置参数后由 AI 生成题目"
         onBack={() => navigate(backTo)}
         backLabel={navState.backLabel ?? "返回题库"}
         actions={
@@ -1041,7 +1041,7 @@ export function AIGeneratePage() {
           <DialogHeader>
             <DialogTitle>编辑生成题目</DialogTitle>
             <DialogDescription>
-              这里复用题目编辑界面，修改后再保存到题库。
+              修改后保存到题库。
             </DialogDescription>
           </DialogHeader>
 

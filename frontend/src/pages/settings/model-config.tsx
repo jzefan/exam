@@ -214,7 +214,7 @@ export function ModelConfigPage() {
       <div>
         <h1 className="text-base font-bold text-foreground tracking-tight">模型设置</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          按提供商管理教师端使用的模型配置。当前生效模型会优先用于需要 AI 的功能。
+          管理 AI 模型配置，当前生效模型将用于出题与批改。
         </p>
       </div>
 

@@ -1,6 +1,7 @@
 """Exam API router."""
 
 import uuid
+from dataclasses import dataclass
 from typing import Annotated, Literal
 from urllib.parse import quote
 from math import isfinite
@@ -8,13 +9,15 @@ from math import isfinite
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.config import settings
-from app.auth.capabilities import require_capability
-from app.auth.dependencies import CurrentUser, user_has_role
+from app.auth.capabilities import user_has_capability
+from app.auth.dependencies import CurrentUser, get_user_role_names, security
+from app.auth.security import decode_access_token
 from app.exams.paper_export import build_exam_paper, render_docx, render_pdf
 from app.common.resource_access import can_write_owned_resource
 from app.common.pagination import (
@@ -160,25 +163,45 @@ async def _exam_has_student_history(db: AsyncSession, exam_id: uuid.UUID) -> boo
     return False
 
 
-async def _is_exam_admin(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    return await user_has_role(
-        db,
-        user_id,
-        "platform_admin",
-        "school_admin",
-        "admin",
-        "enterprise_admin",
-    )
+@dataclass(frozen=True)
+class _ExamPrincipal:
+    account: User
+    selected_role: str | None
+    is_student: bool
+    is_admin: bool
+
+    @property
+    def id(self) -> uuid.UUID:
+        return self.account.id
 
 
-async def _is_student_user(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    return await user_has_role(db, user_id, "student", "assessee")
+async def _get_exam_principal(
+    user: CurrentUser,
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> _ExamPrincipal:
+    claims = decode_access_token(credentials.credentials) or {}
+    if "purpose" in claims:
+        raise HTTPException(401, "请先完成登录身份选择。")
+    selected_role = claims.get("role") or None
+    roles = await get_user_role_names(db, user.id)
+    if selected_role is not None:
+        if not isinstance(selected_role, str) or selected_role not in roles:
+            raise HTTPException(403, "当前登录身份已不可用，请重新登录。")
+        roles = {selected_role}
+
+    is_student = bool(roles & {"student", "assessee"})
+    is_admin = not is_student and bool(roles & {"platform_admin", "school_admin", "admin", "enterprise_admin"})
+    return _ExamPrincipal(user, selected_role, is_student, is_admin)
 
 
-async def _exam_query_for_user(db: AsyncSession, user: CurrentUser):
+ExamPrincipal = Annotated[_ExamPrincipal, Depends(_get_exam_principal)]
+
+
+def _exam_query_for_user(user: _ExamPrincipal):
     # 学生个人生成的「错题强化练习」只在错题本里出现，不进考试/练习列表。
     query = select(Exam).where(Exam.deleted_at.is_(None), Exam.hidden_from_list.is_(False))
-    if await _is_student_user(db, user.id):
+    if user.is_student:
         return (
             query.join(ExamStudent, ExamStudent.exam_id == Exam.id)
             .where(
@@ -187,7 +210,7 @@ async def _exam_query_for_user(db: AsyncSession, user: CurrentUser):
             )
             .distinct()
         )
-    if not await _is_exam_admin(db, user.id):
+    if not user.is_admin:
         query = query.where(Exam.owner_id == user.id)
     return query
 
@@ -195,16 +218,16 @@ async def _exam_query_for_user(db: AsyncSession, user: CurrentUser):
 async def _get_visible_exam_or_404(
     db: AsyncSession,
     exam_id: uuid.UUID,
-    user: CurrentUser,
+    user: _ExamPrincipal,
     *,
     lock: bool = False,
 ) -> Exam:
-    query = (await _exam_query_for_user(db, user)).where(Exam.id == exam_id)
+    query = _exam_query_for_user(user).where(Exam.id == exam_id)
     if lock:
         query = query.with_for_update(of=Exam, key_share=True).execution_options(populate_existing=True)
     result = await db.execute(query)
     exam = result.scalars().unique().one_or_none()
-    if exam is None or (exam.classroom_mode and await _is_student_user(db, user.id)):
+    if exam is None or (exam.classroom_mode and user.is_student):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     return exam
 
@@ -212,14 +235,13 @@ async def _get_visible_exam_or_404(
 async def _get_writable_exam_or_404(
     db: AsyncSession,
     exam_id: uuid.UUID,
-    user: CurrentUser,
+    user: _ExamPrincipal,
     *,
     lock: bool = False,
 ) -> Exam:
     exam = await _get_visible_exam_or_404(db, exam_id, user, lock=lock)
-    is_admin = await _is_exam_admin(db, user.id)
     if not can_write_owned_resource(
-        is_platform_admin=is_admin,
+        is_platform_admin=user.is_admin,
         current_user_id=user.id,
         owner_id=exam.owner_id,
     ):
@@ -360,9 +382,9 @@ async def _sync_questions(db: AsyncSession, exam_id: uuid.UUID, question_items: 
 
 
 async def _validate_exam_references(
-    db, user, *, question_ids=(), student_ids=(), course_id=None, semester_id=None, exam_id=None
+    db: AsyncSession, user: _ExamPrincipal, *, question_ids=(), student_ids=(), course_id=None, semester_id=None, exam_id=None
 ):
-    is_admin = await _is_exam_admin(db, user.id)
+    is_admin = user.is_admin
     ids = set(question_ids)
     if ids:
         visible = set(
@@ -472,9 +494,9 @@ async def list_exams(
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     pagination: Annotated[PaginationParams, Depends(parse_pagination)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> list[ExamResponse]:
-    base_query = await _exam_query_for_user(db, user)
+    base_query = _exam_query_for_user(user)
 
     filters = parse_filters(request, Exam)
     filtered_query = apply_filters(base_query, filters, Exam)
@@ -511,7 +533,7 @@ async def list_exams(
     result = await db.execute(paginated_query)
     exams = result.scalars().unique().all()
 
-    student_id = user.id if await _is_student_user(db, user.id) else None
+    student_id = user.id if user.is_student else None
     completed_classrooms = [exam.id for exam in exams if exam.classroom_mode and exam.status != "ongoing"]
     waiting_exams = set()
     if student_id is not None and completed_classrooms:
@@ -531,7 +553,7 @@ async def list_exams(
 async def get_exam(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ExamDetailResponse:
     exam = await _get_visible_exam_or_404(db, exam_id, user)
     return _build_detail_response(exam)
@@ -547,7 +569,7 @@ _EXPORT_MEDIA_TYPES = {
 async def export_exam_paper(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
     export_format: Annotated[Literal["docx", "pdf"], Query(alias="format")] = "docx",
     answers: bool = False,
 ) -> Response:
@@ -579,7 +601,7 @@ async def generate_mock_exam(
     exam_id: uuid.UUID,
     body: ExamMockGenerateRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ExamMockGenerateResponse:
     source = await _get_writable_exam_or_404(db, exam_id, user)
     source_items = [
@@ -608,7 +630,6 @@ async def generate_mock_exam(
         else None
     )
 
-    is_admin = await _is_exam_admin(db, user.id)
     try:
         generated = await generate_question_items_from_source_items(
             db,
@@ -619,8 +640,8 @@ async def generate_mock_exam(
             prefer_root_knowledge_point=False,
             difficulty_strategy=body.difficulty_strategy,
             model=body.model,
-            user=user,
-            is_admin=is_admin,
+            user=user.account,
+            is_admin=user.is_admin,
             exam_title=source.title,
         )
     except ValueError as exc:
@@ -697,7 +718,7 @@ async def generate_mock_exam(
 async def create_exam(
     body: ExamCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ExamDetailResponse:
     await _validate_exam_references(db, user,
         question_ids=[q.question_id for q in body.question_items] or body.question_ids,
@@ -754,7 +775,7 @@ async def create_exam(
 
 
 async def _publish_classroom_question(
-    db: AsyncSession, exam: Exam, question_data: ClassroomQuestion, user: User,
+    db: AsyncSession, exam: Exam, question_data: ClassroomQuestion, user: _ExamPrincipal,
 ) -> None:
     if isinstance(question_data, ClassroomBankQuestion):
         question_id = question_data.question_id
@@ -796,8 +817,10 @@ async def _publish_classroom_question(
 async def create_classroom(
     body: ClassroomCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: Annotated[User, require_capability("exam.create")],
+    user: ExamPrincipal,
 ) -> ExamDetailResponse:
+    if user.is_student or not await user_has_capability(db, user.id, "exam.create", role_name=user.selected_role):
+        raise HTTPException(403, "当前登录身份没有发布课堂活动的权限。")
     await _validate_exam_references(
         db, user, student_ids=body.student_ids, course_id=body.course_kp_id, semester_id=body.course_semester_id,
     )
@@ -828,8 +851,10 @@ async def create_classroom(
 async def get_classroom(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ClassroomTeacherState:
+    if user.is_student:
+        raise HTTPException(403, "请使用教师或管理员身份查看课堂活动。")
     exam = await _get_visible_exam_or_404(db, exam_id, user)
     if not exam.classroom_mode:
         raise HTTPException(404, "课堂活动不存在")
@@ -925,7 +950,7 @@ async def update_classroom_grading_settings(
     body: ClassroomGradingSettings,
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> QuestionAIGradeResponse:
     exam = await _get_writable_exam_or_404(db, exam_id, user, lock=True)
     if not exam.classroom_mode or exam.category != "practice":
@@ -950,7 +975,7 @@ async def ai_grade_question_submissions(
     body: QuestionAIGradeRequest,
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> QuestionAIGradeResponse:
     exam = await _get_writable_exam_or_404(db, exam_id, user, lock=True)
     item = next((row for row in exam.exam_questions if row.question_id == question_id), None)
@@ -969,7 +994,7 @@ async def get_classroom_question_answers(
     exam_id: uuid.UUID,
     question_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ClassroomQuestionAnswers:
     exam = await _get_writable_exam_or_404(db, exam_id, user)
     item = next((row for row in exam.exam_questions if row.question_id == question_id), None)
@@ -1025,7 +1050,7 @@ async def retry_classroom_question_grading(
     student_id: uuid.UUID,
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> dict[str, str]:
     exam = await _get_writable_exam_or_404(db, exam_id, user)
     if not exam.classroom_mode:
@@ -1073,7 +1098,7 @@ async def publish_classroom_question(
     exam_id: uuid.UUID,
     body: ClassroomPublishQuestion,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ExamDetailResponse:
     exam = await _get_writable_exam_or_404(db, exam_id, user, lock=True)
     if not exam.classroom_mode or exam.status != "ongoing":
@@ -1096,7 +1121,7 @@ async def update_exam(
     exam_id: uuid.UUID,
     body: ExamUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ExamDetailResponse:
     exam = await _get_writable_exam_or_404(db, exam_id, user, lock="status" in body.model_fields_set)
     if exam.classroom_mode:
@@ -1154,7 +1179,7 @@ async def update_exam(
 async def delete_exam(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> None:
     exam = await _get_writable_exam_or_404(db, exam_id, user, lock=True)
     question_ids = [item.question_id for item in exam.exam_questions]
@@ -1184,7 +1209,7 @@ async def change_exam_status(
     exam_id: uuid.UUID,
     body: dict,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ExamResponse:
     exam = await _get_writable_exam_or_404(db, exam_id, user, lock=True)
 
@@ -1211,7 +1236,7 @@ async def change_exam_status(
 async def list_exam_questions(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> list[ExamQuestionResponse]:
     exam = await _get_visible_exam_or_404(db, exam_id, user)
 
@@ -1235,7 +1260,7 @@ async def list_exam_questions(
 async def list_exam_question_details(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> list[QuestionResponse]:
     """Return full question data within the exam's write permission boundary."""
     exam = await _get_writable_exam_or_404(db, exam_id, user)
@@ -1272,7 +1297,7 @@ async def add_exam_questions(
     exam_id: uuid.UUID,
     body: list[ExamQuestionItem],
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> dict:
     exam = await _get_writable_exam_or_404(db, exam_id, user)
     if exam.classroom_mode:
@@ -1297,7 +1322,7 @@ async def remove_exam_questions(
     exam_id: uuid.UUID,
     body: dict,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> None:
     exam = await _get_writable_exam_or_404(db, exam_id, user)
     if exam.classroom_mode:
@@ -1320,7 +1345,7 @@ async def remove_exam_questions(
 async def list_exam_students(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> list[ExamStudentResponse]:
     exam = await _get_visible_exam_or_404(db, exam_id, user)
 
@@ -1345,7 +1370,7 @@ async def get_student_result_for_teacher(
     exam_id: uuid.UUID,
     student_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> StudentExamResultResponse:
     exam = await _get_visible_exam_or_404(db, exam_id, user)
 
@@ -1467,7 +1492,7 @@ async def ai_grade_single_fill_in_for_student(
     student_id: uuid.UUID,
     question_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> SingleQuestionAIGradeResponse:
     """Re-run DeepSeek fill-in grading for one student's one fill-in answer.
 
@@ -1514,7 +1539,7 @@ async def update_student_question_score_for_teacher(
     question_id: uuid.UUID,
     body: ManualQuestionScoreRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ManualQuestionScoreResponse:
     exam = await _get_writable_exam_or_404(db, exam_id, user)
 
@@ -1682,7 +1707,7 @@ async def update_student_exam_comment_for_teacher(
     student_id: uuid.UUID,
     body: StudentExamCommentRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> StudentExamCommentResponse:
     await _get_writable_exam_or_404(db, exam_id, user)
 
@@ -1708,7 +1733,7 @@ async def add_exam_students(
     exam_id: uuid.UUID,
     body: dict,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> dict:
     await _get_writable_exam_or_404(db, exam_id, user)
 
@@ -1725,7 +1750,7 @@ async def remove_exam_students(
     exam_id: uuid.UUID,
     body: dict,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> None:
     await _get_writable_exam_or_404(db, exam_id, user)
     student_ids = body.get("student_ids", [])
@@ -1901,10 +1926,10 @@ def _build_analysis_response(exam: Exam, answers: list[StudentExamAnswer]) -> Ex
 async def get_exam_analysis(
     exam_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: CurrentUser,
+    user: ExamPrincipal,
 ) -> ExamAnalysisResponse:
-    if await _is_student_user(db, user.id):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Students cannot view analysis")
+    if user.is_student:
+        raise HTTPException(403, "请使用教师或管理员身份查看成绩分析。")
     exam = await _get_writable_exam_or_404(db, exam_id, user)
 
     answer_rows = (

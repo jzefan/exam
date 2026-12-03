@@ -914,7 +914,7 @@ export function QuestionGenTemplatesPage() {
                       <div className="flex h-[200px] flex-col items-center justify-center gap-2 text-muted-foreground">
                         <Sparkles size={32} className="opacity-40" />
                         <p className="text-sm">
-                          生成的题目会显示在这里，确认后保存到课程题库
+                          暂无生成题目
                         </p>
                       </div>
                     ) : (

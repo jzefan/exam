@@ -63,7 +63,7 @@ describe("Layout operations navigation", () => {
     expect(screen.queryByText("运营管理")).not.toBeInTheDocument();
   });
 
-  it("gives teachers four stable mobile destinations", () => {
+  it("shows surveys in both teacher menus and scopes network training to its course", () => {
     useGetIdentityMock.mockReturnValue({
       data: { name: "Teacher", primary_org: { role_name: "teacher" } },
     });
@@ -79,7 +79,18 @@ describe("Layout operations navigation", () => {
     );
 
     const navigation = screen.getByRole("navigation", { name: "教师主要导航" });
-    expect(within(navigation).getAllByRole("link")).toHaveLength(4);
+    expect(within(navigation).getByRole("link", { name: "问卷" })).toHaveAttribute("href", "/surveys");
+    expect(screen.getAllByRole("link", { name: "问卷" })).toHaveLength(2);
+    expect(screen.queryByText("网络实训")).not.toBeInTheDocument();
+    const topNavigation = screen.getByRole("navigation", { name: "Main" });
+    expect(within(topNavigation).getAllByRole("listitem").map((item) => item.textContent?.trim())).toEqual([
+      "工作台",
+      "我的课程",
+      "阅卷中心",
+      "问卷",
+      "实训中心",
+      "学生管理",
+    ]);
     expect(within(navigation).getByRole("link", { name: "课程" })).toHaveAttribute("href", "/courses");
     expect(within(navigation).getByRole("link", { name: "学生" })).toHaveAttribute("href", "/students");
   });

@@ -15,9 +15,11 @@ import {
 import { LoginPage } from "./login";
 
 const loginMock = vi.fn();
+const invalidateAuthMock = vi.fn();
 
 vi.mock("@refinedev/core", () => ({
   useLogin: () => ({ mutate: loginMock, isPending: false }),
+  useInvalidateAuthStore: () => invalidateAuthMock,
 }));
 
 vi.mock("@/providers/auth-provider", () => ({
@@ -32,6 +34,7 @@ vi.mock("axios");
 describe("LoginPage", () => {
   beforeEach(() => {
     loginMock.mockReset();
+    invalidateAuthMock.mockReset();
     vi.mocked(axios.post).mockReset();
     vi.mocked(getPendingRoleSelection).mockReset();
     vi.mocked(clearPendingRoleSelection).mockReset();
@@ -162,6 +165,7 @@ describe("LoginPage", () => {
 
     await waitFor(() => {
       expect(loginWithSelectedRole).toHaveBeenCalledWith("ticket-1", "teacher");
+      expect(invalidateAuthMock).toHaveBeenCalledTimes(1);
     });
   });
 

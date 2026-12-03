@@ -51,6 +51,7 @@ class ClassroomQuestionFeedback(BaseModel):
     question_id: uuid.UUID
     order: int
     title: str
+    answer_content: dict[str, Any]
     score_awarded: float | None = None
     total_score: float | None = None
     grading_state: Literal["waiting", "pending", "failed", "graded"]

@@ -46,9 +46,8 @@ function storeAuthSession(data: ITokenResponse) {
 
 /** Where a freshly authenticated session should land. */
 export function getRedirectAfterLogin(data: ITokenResponse): string {
-  const isStudent = data.user.organizations.some(
-    (o) => o.role_name === "student" || o.role_name === "assessee",
-  );
+  const role = getUserRole(data.user);
+  const isStudent = role === "student" || role === "assessee";
   if (data.user.must_change_password && isStudent) {
     return "/student/force-change-password";
   }

@@ -23,19 +23,23 @@ async def user_has_capability(
     db: AsyncSession,
     user_id: uuid.UUID,
     *capabilities: str,
+    role_name: str | None = None,
 ) -> bool:
-    """Return True if the user holds at least one requested capability."""
+    """Check the requested capabilities, optionally within a single assigned role."""
     if not capabilities:
         return True
 
     pairs = {_parse(capability) for capability in capabilities}
+    membership = UserOrganization.user_id == user_id
+    if role_name is not None:
+        membership = membership & (Role.name == role_name)
 
     is_platform_admin = (
         await db.execute(
             select(Role.id)
             .join(UserOrganization, UserOrganization.role_id == Role.id)
             .where(
-                UserOrganization.user_id == user_id,
+                membership,
                 Role.name == "platform_admin",
             )
             .limit(1)
@@ -50,7 +54,7 @@ async def user_has_capability(
             .join(RolePermission, RolePermission.permission_id == Permission.id)
             .join(Role, Role.id == RolePermission.role_id)
             .join(UserOrganization, UserOrganization.role_id == Role.id)
-            .where(UserOrganization.user_id == user_id)
+            .where(membership)
         )
     ).all()
     held = {(resource, action) for resource, action in rows}

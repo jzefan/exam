@@ -560,7 +560,7 @@ export function TagList() {
     <div className="space-y-6">
       <PageIntroHeader
         title="标签管理"
-        description="统一维护知识点、学科、用途与自定义标签，方便题目分类与筛选。"
+        description="管理知识点、学科与自定义标签"
         onBack={() => navigate("/questions")}
         backLabel="返回题目列表"
         fullBleed

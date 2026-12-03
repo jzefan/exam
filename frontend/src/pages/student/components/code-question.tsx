@@ -1209,8 +1209,8 @@ export function CodeQuestion({ question, answer, onChange }: Props) {
                     ? "正在运行代码..."
                     : runFeedback
                       || runSummary
-                      || (isRunResultStale ? "代码已更新，请重新运行以查看最新结果。" : normalized.last_run_output)
-                      || "点击“运行代码”后，这里会显示运行结果。"}
+                      || (isRunResultStale ? "代码已更新，请重新运行。" : normalized.last_run_output)
+                      || "暂无运行结果"}
                 </p>
 
                 {runResult?.mode === "sample" && runResult.case_count > 0 ? (
@@ -1738,8 +1738,8 @@ export function CodeQuestion({ question, answer, onChange }: Props) {
                             ? "正在运行代码..."
                             : runFeedback
                               || runSummary
-                              || (isRunResultStale ? "代码已更新，请重新运行以查看最新结果。" : normalized.last_run_output)
-                              || "点击“运行代码”后，这里会显示运行结果。"}
+                              || (isRunResultStale ? "代码已更新，请重新运行。" : normalized.last_run_output)
+                              || "暂无运行结果"}
                         </p>
 
                       {runResult?.mode === "sample" && runResult.case_count > 0 ? (
@@ -1879,8 +1879,8 @@ export function CodeQuestion({ question, answer, onChange }: Props) {
                     <p className="font-medium text-[#334155]">说明</p>
                     <p className="mt-2">
                       {runResult?.mode === "custom"
-                        ? "自定义测试会展示本次输入和执行输出，便于检查代码表现。"
-                        : "运行代码会调用考试环境的在线执行接口，并展示本次返回的结果摘要。"}
+                        ? "自定义测试会展示本次输入和执行输出。"
+                        : "点击“运行代码”测试当前输入。"}
                     </p>
                   </div>
                 </div>

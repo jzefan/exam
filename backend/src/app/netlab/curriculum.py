@@ -1,9 +1,16 @@
 """Tiered curriculum metadata, post-lab retrieval challenges, and chapter quizzes for NetLab."""
 
+import hashlib
+import uuid
 from typing import Literal, TypedDict
 
 TierKey = Literal["foundation", "standard", "advanced"]
-SimMode = Literal["topology_sim", "protocol_bench", "sandbox"]
+SimMode = Literal["topology_sim", "protocol_bench", "sandbox", "linux_vm"]
+
+
+def compute_user_seed(user_id: uuid.UUID) -> int:
+    digest = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:8]
+    return int(digest, 16) % 9000 + 1000
 
 
 class TierOptionMeta(TypedDict):
@@ -121,6 +128,13 @@ NETLAB_CHAPTERS: list[ChapterMeta] = [
         "en_title": "Network Intro",
         "description": "掌握分组交换流水线增益、四大时延瓶颈诊断与五层协议封装分片边界。",
         "topics": [
+            _topic(
+                "ch01_vm", "00", "Linux 网络接口与连通性", "Linux Network Basics",
+                "在 Linux 虚拟机中查看回环接口，发送 ICMP 回显请求并保存观测结果。",
+                sim_mode="linux_vm",
+                takeaway_title="回环测试的范围",
+                takeaway_rule="127.0.0.1 指向本机，收到回显应答说明本机的 IP 协议栈能够收发 ICMP 报文。",
+            ),
             _topic(
                 "ch01_01",
                 "01",
@@ -267,6 +281,13 @@ NETLAB_CHAPTERS: list[ChapterMeta] = [
         "en_title": "Network Layer",
         "description": "在虚拟多路由器拓扑中完成 VLSM 子网规划、跨跳 ARP 抓包、静态路由环路排障与 OSPF/RIP 收敛实验。",
         "topics": [
+            _topic(
+                "ch04_vm", "00", "配置 IPv4 地址与静态路由", "IPv4 Routing",
+                "为实验网卡分配地址，添加静态路由并查看 Linux 内核选择的下一跳。",
+                sim_mode="linux_vm",
+                takeaway_title="下一跳与直连网段",
+                takeaway_rule="静态路由的下一跳通常位于出接口的直连网段，内核根据目标地址匹配路由。",
+            ),
             _topic(
                 "ch04_01",
                 "01",
@@ -417,6 +438,13 @@ NETLAB_CHAPTERS: list[ChapterMeta] = [
         "description": "在虚拟综合拓扑中追踪四级 DNS 解析、对比 HTTP 多路复用瀑布流、排查跨网段 DHCP 中继与网关 502 故障。",
         "topics": [
             _topic(
+                "ch06_vm", "00", "发布并访问 HTTP 页面", "Local HTTP Service",
+                "修改虚拟机中的站点首页，通过本机 HTTP 服务读取页面并保存响应正文。",
+                sim_mode="linux_vm",
+                takeaway_title="TCP 端口与 HTTP 正文",
+                takeaway_rule="客户端先连接服务监听的 TCP 端口，再发送 HTTP 请求读取资源。",
+            ),
+            _topic(
                 "ch06_01",
                 "01",
                 "DNS 递归/迭代寻踪与缓存拓扑仿真",
@@ -541,6 +569,24 @@ def get_chapters_for_tier(tier: TierKey) -> list[ChapterMeta]:
 # Post-Lab Counterfactual Retrieval Challenges (Memory Consolidation Step 4)
 # ---------------------------------------------------------------------------
 TOPIC_CHALLENGES: dict[str, MicroChallengeMeta] = {
+    "ch01_vm": {
+        "prompt": "拔掉主机的网线后，ping 127.0.0.1 为什么仍能收到应答？",
+        "options": ["交换机会缓存 ICMP 报文", "回环报文由本机协议栈处理", "DNS 会自动切换网卡"],
+        "answer_index": 1,
+        "explanation": "回环地址的流量在本机内核中完成收发。",
+    },
+    "ch04_vm": {
+        "prompt": "访问 198.51.100.7 时，路由表中的 via 192.0.2.1 表示什么？",
+        "options": ["报文的下一跳", "报文的最终目的地址", "本机的源地址"],
+        "answer_index": 0,
+        "explanation": "内核保留报文的目的 IP，并通过出接口将它交给下一跳。",
+    },
+    "ch06_vm": {
+        "prompt": "服务只监听 8080 端口时，省略 HTTP 地址中的端口会连接到哪里？",
+        "options": ["上次成功连接的端口", "8080 端口", "默认的 80 端口"],
+        "answer_index": 2,
+        "explanation": "HTTP 默认使用 TCP 80 端口，使用其他端口时需要在 URL 中写明。",
+    },
     "ch01_01": {
         "prompt": "【变式追问】刚才你通过切分分组利用流水线缩短了总耗时；如果把分组长度 P 继续无限切小到接近首部长度 h（如 P=24B, h=20B），端到端总时延反而会暴涨，为什么？",
         "options": [

@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.netlab.curriculum import SimMode
+
 NetLabTierLiteral = Literal["foundation", "standard", "advanced"]
 
 
@@ -33,7 +35,7 @@ class NetLabTopicOut(BaseModel):
     title: str
     en_title: str
     summary: str
-    sim_mode: Literal["topology_sim", "protocol_bench", "sandbox"] = "protocol_bench"
+    sim_mode: SimMode = "protocol_bench"
     is_sandbox: bool = False
     takeaway_title: str = ""
     takeaway_rule: str = ""

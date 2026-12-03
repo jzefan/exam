@@ -21,7 +21,7 @@ describe("knowledge access messages", () => {
         visibility: "platform",
         question_count: 0,
       }),
-    ).toContain("公共主知识/技能");
+    ).toContain("公共主知识");
   });
 
   it("returns child knowledge readonly message", () => {

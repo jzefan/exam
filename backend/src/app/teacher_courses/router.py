@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -385,161 +385,109 @@ async def _batch_course_counts(
     user: User,
     is_admin: bool,
 ) -> dict[uuid.UUID, dict[str, int]]:
-    """Compute material / question / exam / practice / pending counts for many courses at once.
-
-    The naive path runs five count queries per course (so a 30-course list does
-    150 round-trips). This builds one recursive CTE that tags every descendant
-    knowledge point with its owning course_id, then runs five GROUP BY queries
-    on that CTE — total round-trips drop to 5 regardless of course count.
-    """
-
-    result: dict[uuid.UUID, dict[str, int]] = {course.id: _empty_counts() for course in courses}
-    if not courses:
+    """Count resources by following their course links and aggregating in SQL."""
+    result = {course.id: _empty_counts() for course in courses}
+    if not result:
         return result
 
-    course_ids = [course.id for course in courses]
-
-    # Anchor: (course_id, descendant_kp_id) starting with each course as its own descendant.
-    anchor = select(
+    roots = select(
         KnowledgePoint.id.label("course_id"),
-        KnowledgePoint.id.label("kp_id"),
         KnowledgePoint.owner_id.label("course_owner_id"),
         KnowledgePoint.name.label("course_name"),
-    ).where(
-        KnowledgePoint.id.in_(course_ids),
-    )
-    subtree = anchor.cte(name="course_subtrees", recursive=True)
-    child = (
-        select(subtree.c.course_id, KnowledgePoint.id.label("kp_id"), subtree.c.course_owner_id, subtree.c.course_name)
-        .select_from(KnowledgePoint)
-        .join(subtree, KnowledgePoint.parent_id == subtree.c.kp_id)
+    ).where(KnowledgePoint.id.in_(result)).cte("listed_courses")
+    subtree = select(
+        roots.c.course_id, roots.c.course_id.label("kp_id"), roots.c.course_owner_id,
+    ).cte("course_subtrees", recursive=True)
+    subtree = subtree.union_all(
+        select(subtree.c.course_id, KnowledgePoint.id, subtree.c.course_owner_id)
+        .join(KnowledgePoint, KnowledgePoint.parent_id == subtree.c.kp_id)
         .where(KnowledgePoint.deleted_at.is_(None))
     )
-    subtree = subtree.union_all(child)
 
-    # Count shared author questions and this teacher's private additions once.
-    q_stmt = select(subtree.c.course_id, func.count(func.distinct(Question.id))).select_from(subtree).join(
-        Question, or_(
-            exists().where(question_knowledge_points.c.question_id == Question.id,
-                           question_knowledge_points.c.knowledge_point_id == subtree.c.kp_id),
-            exists().where(QuestionBank.id == Question.question_bank_id,
-                           QuestionBank.owner_id == subtree.c.course_owner_id,
-                           QuestionBank.name == func.substr(func.trim(subtree.c.course_name), 1, 197) + "-题库",
-                           QuestionBank.deleted_at.is_(None)),
-        ),
-    ).where(Question.deleted_at.is_(None),
-            or_(Question.owner_id == user.id, Question.owner_id == subtree.c.course_owner_id)
-    ).group_by(subtree.c.course_id)
-    for course_id, count in (await db.execute(q_stmt)).all():
+    linked_questions = (
+        select(subtree.c.course_id, subtree.c.course_owner_id, question_knowledge_points.c.question_id)
+        .select_from(subtree)
+        .join(question_knowledge_points, question_knowledge_points.c.knowledge_point_id == subtree.c.kp_id)
+    )
+    bank_questions = (
+        select(roots.c.course_id, roots.c.course_owner_id, Question.id.label("question_id"))
+        .select_from(roots)
+        .join(QuestionBank, and_(
+            QuestionBank.owner_id == roots.c.course_owner_id,
+            QuestionBank.name == func.substr(func.trim(roots.c.course_name), 1, 197) + "-题库",
+            QuestionBank.deleted_at.is_(None),
+        ))
+        .join(Question, Question.question_bank_id == QuestionBank.id)
+    )
+    # A question can be in the default bank and linked to several course nodes.
+    course_questions = linked_questions.union(bank_questions).subquery("course_questions")
+    question_counts = (
+        select(course_questions.c.course_id, func.count())
+        .join(Question, Question.id == course_questions.c.question_id)
+        .where(
+            Question.deleted_at.is_(None),
+            or_(Question.owner_id == user.id, Question.owner_id == course_questions.c.course_owner_id),
+        )
+        .group_by(course_questions.c.course_id)
+    )
+    for course_id, count in (await db.execute(question_counts)).all():
         result[course_id]["question_count"] = count
 
-    # 2) materials per course
-    m_stmt = (
-        select(subtree.c.course_id, func.count(LearningResource.id))
+    material_counts = (
+        select(subtree.c.course_id, func.count())
         .select_from(subtree)
-        .join(
-            LearningResource,
-            (LearningResource.node_id == subtree.c.kp_id) & (LearningResource.node_type == "kp"),
+        .join(LearningResource, LearningResource.node_id == subtree.c.kp_id)
+        .where(
+            LearningResource.node_type == "kp",
+            LearningResource.deleted_at.is_(None),
+            or_(
+                LearningResource.uploaded_by == user.id,
+                LearningResource.uploaded_by == subtree.c.course_owner_id,
+                LearningResource.uploaded_by.is_(None),
+            ),
         )
-        .where(LearningResource.deleted_at.is_(None), or_(
-            LearningResource.uploaded_by == user.id,
-            LearningResource.uploaded_by == subtree.c.course_owner_id,
-            LearningResource.uploaded_by.is_(None),
-        ))
         .group_by(subtree.c.course_id)
     )
-    for course_id, count in (await db.execute(m_stmt)).all():
+    for course_id, count in (await db.execute(material_counts)).all():
         result[course_id]["material_count"] = count
 
-    # 3) exams + 4) practices per course — same shape, branch on category in one pass.
-    # Two paths into a course:
-    #   (a) via questions whose KP is in the course subtree (legacy implicit link)
-    #   (b) via Exam.course_kp_id directly pointing at any node in the course subtree
-    # We aggregate distinct exam ids per (course, category) by running both paths
-    # and unioning in Python.
-    def _accum_exam_counts(rows):
-        per_course: dict[uuid.UUID, dict[str, set[uuid.UUID]]] = {}
-        for course_id, category, exam_id in rows:
-            bucket = per_course.setdefault(course_id, {"exam": set(), "practice": set()})
-            bucket.setdefault(category, set()).add(exam_id)
-        return per_course
-
-    subtree_stmt = (
-        select(
-            subtree.c.course_id,
-            Exam.category,
-            Exam.id,
-        )
+    visible_exam = and_(Exam.deleted_at.is_(None), Exam.category.in_(("exam", "practice")))
+    if not is_admin:
+        visible_exam = and_(visible_exam, teacher_owned_resource_filter(Exam, user.id))
+    linked_exams = (
+        select(subtree.c.course_id, Exam.id.label("exam_id"), Exam.category)
         .select_from(subtree)
         .join(question_knowledge_points, question_knowledge_points.c.knowledge_point_id == subtree.c.kp_id)
         .join(ExamQuestion, ExamQuestion.question_id == question_knowledge_points.c.question_id)
         .join(Exam, Exam.id == ExamQuestion.exam_id)
-        .where(Exam.deleted_at.is_(None), Exam.category.in_(["exam", "practice"]))
+        .where(visible_exam)
     )
-    pinned_stmt = (
-        select(subtree.c.course_id, Exam.category, Exam.id)
+    pinned_exams = (
+        select(subtree.c.course_id, Exam.id.label("exam_id"), Exam.category)
         .select_from(subtree)
         .join(Exam, Exam.course_kp_id == subtree.c.kp_id)
-        .where(
-            Exam.deleted_at.is_(None),
-            Exam.category.in_(["exam", "practice"]),
-        )
+        .where(visible_exam)
     )
-    if not is_admin:
-        subtree_stmt = subtree_stmt.where(teacher_owned_resource_filter(Exam, user.id))
-        pinned_stmt = pinned_stmt.where(teacher_owned_resource_filter(Exam, user.id))
+    course_exams = linked_exams.union(pinned_exams).subquery("course_exams")
 
-    rows = list((await db.execute(subtree_stmt)).all()) + list(
-        (await db.execute(pinned_stmt)).all()
-    )
-    for course_id, buckets in _accum_exam_counts(rows).items():
-        result[course_id]["exam_count"] = len(buckets["exam"])
-        result[course_id]["assignment_count"] = len(buckets["practice"])
-
-    # 5) pending submissions (only against real exams, not practices — matches the original 待处理 semantics).
-    # Same union-of-two-paths trick: count distinct (exam, student) pairs.
-    def _accum_pending(rows):
-        per_course: dict[uuid.UUID, set[tuple[uuid.UUID, uuid.UUID]]] = {}
-        for course_id, exam_id, student_id in rows:
-            per_course.setdefault(course_id, set()).add((exam_id, student_id))
-        return per_course
-
-    p_subtree_stmt = (
-        select(subtree.c.course_id, Exam.id, ExamStudent.student_id)
-        .select_from(subtree)
-        .join(question_knowledge_points, question_knowledge_points.c.knowledge_point_id == subtree.c.kp_id)
-        .join(ExamQuestion, ExamQuestion.question_id == question_knowledge_points.c.question_id)
-        .join(Exam, Exam.id == ExamQuestion.exam_id)
-        .join(ExamStudent, ExamStudent.exam_id == Exam.id)
+    # Read pending submissions once per matching exam, after deduplicating its course links.
+    pending_for_exam = (
+        select(func.count())
         .where(
-            Exam.deleted_at.is_(None),
-            Exam.category == "exam",
+            ExamStudent.exam_id == course_exams.c.exam_id,
             ExamStudent.submitted_at.is_not(None),
             ExamStudent.grading_status != GradingStatus.REVIEWED.value,
         )
+        .scalar_subquery()
     )
-    p_pinned_stmt = (
-        select(subtree.c.course_id, Exam.id, ExamStudent.student_id)
-        .select_from(subtree)
-        .join(Exam, Exam.course_kp_id == subtree.c.kp_id)
-        .join(ExamStudent, ExamStudent.exam_id == Exam.id)
-        .where(
-            Exam.deleted_at.is_(None),
-            Exam.category == "exam",
-            ExamStudent.submitted_at.is_not(None),
-            ExamStudent.grading_status != GradingStatus.REVIEWED.value,
-        )
-    )
-    if not is_admin:
-        p_subtree_stmt = p_subtree_stmt.where(teacher_owned_resource_filter(Exam, user.id))
-        p_pinned_stmt = p_pinned_stmt.where(teacher_owned_resource_filter(Exam, user.id))
-
-    p_rows = list((await db.execute(p_subtree_stmt)).all()) + list(
-        (await db.execute(p_pinned_stmt)).all()
-    )
-    for course_id, pairs in _accum_pending(p_rows).items():
-        result[course_id]["pending_count"] = len(pairs)
-
+    assessment_counts = select(
+        course_exams.c.course_id,
+        func.count().filter(course_exams.c.category == "exam"),
+        func.count().filter(course_exams.c.category == "practice"),
+        func.sum(case((course_exams.c.category == "exam", pending_for_exam), else_=0)),
+    ).group_by(course_exams.c.course_id)
+    for course_id, exam_count, assignment_count, pending_count in (await db.execute(assessment_counts)).all():
+        result[course_id].update(exam_count=exam_count, assignment_count=assignment_count, pending_count=pending_count)
     return result
 
 

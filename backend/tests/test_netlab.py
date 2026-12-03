@@ -11,7 +11,7 @@ from app.rbac.models import Class, Organization, Role, UserOrganization
 
 
 @pytest.mark.asyncio
-async def test_netlab_overview_returns_7_chapters_and_29_topics_on_standard(admin_client: AsyncClient):
+async def test_netlab_overview_includes_graded_vm_labs_in_standard_track(admin_client: AsyncClient):
     res = await admin_client.get("/api/netlab/overview")
     assert res.status_code == 200
     data = res.json()
@@ -19,9 +19,12 @@ async def test_netlab_overview_returns_7_chapters_and_29_topics_on_standard(admi
     assert data["tier_context"]["can_manage_tiers"] is True
     assert len(data["chapters"]) == 7
     total_topics = sum(len(ch["topics"]) for ch in data["chapters"])
-    assert total_topics == 29
-    assert data["stats"]["total_topics"] == 28  # 28 graded + 1 sandbox
-    assert data["stats"]["max_stars"] == 84
+    assert total_topics == 32
+    vm_topics = [t["key"] for ch in data["chapters"] for t in ch["topics"] if t["sim_mode"] == "linux_vm"]
+    assert vm_topics == ["ch01_vm", "ch04_vm", "ch06_vm"]
+    assert data["chapters"][0]["topics"][0]["key"] == "ch01_vm"
+    assert data["stats"]["total_topics"] == 31  # 31 graded + 1 sandbox
+    assert data["stats"]["max_stars"] == 93
     assert data["stats"]["total_quizzes"] == 7
 
 
@@ -39,7 +42,7 @@ async def test_netlab_three_tiers_have_differentiated_curriculum_and_isolated_pr
 
     # L1 (vocational/college) < L2 (standard undergrad) < L3 (985/211 elite)
     assert l1_count < l2_count < l3_count
-    assert l3_count == 31
+    assert l3_count == 34
 
     # Progress submitted on L3 does not leak into L1
     sub = await admin_client.post(
@@ -255,12 +258,12 @@ async def test_plan_b_student_class_tier_lock_forbids_cross_tier_access(
     forbidden_mgmt = await client.get("/api/netlab/tier-management", headers=stu_l1_headers)
     assert forbidden_mgmt.status_code == 403
 
-    # Student 2 (locked to advanced) gets all 31 topics automatically
+    # Student 2 (locked to advanced) gets the complete catalogue
     stu_l3_headers = {"Authorization": f"Bearer {create_access_token(stu_l3_id, '')}"}
     ov3 = await client.get("/api/netlab/overview", headers=stu_l3_headers)
     assert ov3.status_code == 200
     assert ov3.json()["tier_context"]["active_tier"] == "advanced"
-    assert sum(len(ch["topics"]) for ch in ov3.json()["chapters"]) == 31
+    assert sum(len(ch["topics"]) for ch in ov3.json()["chapters"]) == 34
 
 
 @pytest.mark.asyncio

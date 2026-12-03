@@ -230,7 +230,7 @@ export function QuestionCreate() {
     <div className="mx-auto w-full max-w-[900px]">
       <PageIntroHeader
         title="创建题目"
-        description="录入题干、答案、解析与标签，快速沉淀高质量题库资源。"
+        description="录入题目并保存到题库"
         onBack={() => navState.backTo ? navigate(navState.backTo) : navigate(-1)}
         backLabel={navState.backLabel ?? "返回题目列表"}
         fullBleed

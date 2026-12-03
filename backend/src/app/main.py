@@ -35,6 +35,7 @@ from app.notifications.router import router as notifications_router
 from app.operations.router import router as operations_router
 from app.papers.router import router as papers_router
 from app.teacher_courses.router import router as teacher_courses_router
+from app.surveys.router import public as public_surveys_router, router as teacher_surveys_router
 from app.teacher_courses.public_router import router as course_share_public_router
 from app.question_gen_templates.router import course_templates_router, template_router
 from app.knowledge_extract.router import router as knowledge_extract_router
@@ -78,9 +79,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ExamSemesterAssignment,
     )
     from app.netlab.models import (  # noqa: F401
+        CourseLabProgram,
+        LabProgram,
+        LabProgramTopic,
         NetLabClassTierConfig,
         NetLabOrgTierConfig,
         NetLabQuizAttempt,
+        NetLabTask,
+        NetLabTaskSubmission,
         NetLabTopicProgress,
         ensure_netlab_schema,
     )
@@ -171,6 +177,8 @@ app.add_middleware(
 )
 app.add_middleware(ActivityContextMiddleware)
 
+app.include_router(teacher_surveys_router, prefix="/api")
+app.include_router(public_surveys_router, prefix="/api")
 app.include_router(auth_router, prefix="/api/auth", tags=["auth"])
 app.include_router(oidc_router, prefix="/api/auth", tags=["auth-oidc"])
 app.include_router(user_settings_router, prefix="/api/auth", tags=["user-settings"])

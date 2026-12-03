@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-import hashlib
 from typing import Annotated
 import uuid
 
@@ -20,6 +19,7 @@ from app.netlab.curriculum import (
     TOPIC_CHALLENGES,
     TOPIC_MAP,
     TierKey,
+    compute_user_seed,
     get_chapter_quiz_questions,
     get_chapters_for_tier,
 )
@@ -60,8 +60,12 @@ from app.rbac.service import (
     list_org_classes,
     list_teacher_classes,
 )
+from app.netlab.program_router import router as program_router
+from app.netlab.task_router import router as task_router
 
 router = APIRouter()
+router.include_router(program_router)
+router.include_router(task_router)
 
 DBSession = Annotated[AsyncSession, Depends(get_db)]
 
@@ -83,11 +87,6 @@ class ResolvedTierAccess:
     lock_source: str
     can_manage_tiers: bool
     user_seed: int
-
-
-def _compute_user_seed(user_id: uuid.UUID) -> int:
-    digest = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:8]
-    return int(digest, 16) % 9000 + 1000
 
 
 async def _resolve_user_org(db: AsyncSession, user: User) -> Organization | None:
@@ -120,7 +119,7 @@ async def resolve_netlab_access(
     - Teachers and Admins can preview any tier via `requested_tier` and manage class/org tiers.
     """
     is_staff = await user_has_role(db, user.id, *STAFF_ROLES)
-    user_seed = _compute_user_seed(user.id)
+    user_seed = compute_user_seed(user.id)
 
     # Determine underlying configured tier from class or org
     configured_tier: TierKey = "standard"

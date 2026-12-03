@@ -2091,7 +2091,7 @@ export function GradingCenterPage() {
                 </div>
                 <h2 className="text-base font-semibold text-foreground">暂无可阅卷题目</h2>
                 <p className="text-sm leading-6 text-muted-foreground">
-                  当前筛选条件下没有主观题或代码题。你可以调整搜索条件，或等待考试提交后再回来查看。
+                  当前筛选条件下没有主观题或代码题。
                 </p>
               </div>
             </div>

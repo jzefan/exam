@@ -12,14 +12,16 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     inspect,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.schema import CreateColumn
 
-from app.models import BaseModel
+from app.models import Base, BaseModel
 
 
 class NetLabOrgTierConfig(BaseModel):
@@ -105,11 +107,104 @@ class NetLabQuizAttempt(BaseModel):
     )
 
 
+class NetLabTask(BaseModel):
+    __tablename__ = "netlab_tasks"
+
+    semester_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("course_semesters.id", ondelete="CASCADE"))
+    class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"))
+    publisher_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    topic_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    tier: Mapped[str] = mapped_column(String(20), nullable=False)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    custom_topic: Mapped[dict | None] = mapped_column(JSON)
+
+    __table_args__ = (Index("ix_netlab_tasks_class_semester", "class_id", "semester_id"),)
+
+
+class NetLabTaskSubmission(Base):
+    __tablename__ = "netlab_task_submissions"
+
+    task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("netlab_tasks.id", ondelete="CASCADE"), primary_key=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    best_score: Mapped[int]
+    attempt_count: Mapped[int]
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    report: Mapped[str | None] = mapped_column(Text)
+
+
+class LabProgram(BaseModel):
+    """Training/Lab program shown in the global 实训列表 and associable with courses."""
+
+    __tablename__ = "lab_programs"
+
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    category: Mapped[str] = mapped_column(String(80), nullable=False, default="通用实训")
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, default="custom")
+    entry_path: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class LabProgramTopic(BaseModel):
+    """Custom topic/task template belonging to a custom LabProgram."""
+
+    __tablename__ = "lab_program_topics"
+
+    program_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("lab_programs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    chapter_title: Mapped[str] = mapped_column(String(120), nullable=False, default="实训课题")
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class CourseLabProgram(BaseModel):
+    """Many-to-many association between a Course (root KnowledgePoint) and LabProgram."""
+
+    __tablename__ = "course_lab_programs"
+
+    course_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("knowledge_points.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    program_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("lab_programs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    __table_args__ = (
+        UniqueConstraint("course_id", "program_id", name="uq_course_lab_program"),
+    )
+
+
 def ensure_netlab_schema(conn: Connection) -> None:
-    """Idempotently upgrade pre-existing dev netlab tables with tier & feedback columns."""
+    """Keep existing NetLab tables usable when the app boots before Alembic runs."""
     inspector = inspect(conn)
     dialect = conn.dialect.name
     tables = set(inspector.get_table_names())
+
+    # create_all only creates missing tables. These nullable fields can be added
+    # to existing tables without rewriting task windows or submission records.
+    for table, column_names in (
+        (NetLabTask.__table__, ("starts_at", "custom_topic")),
+        (NetLabTaskSubmission.__table__, ("report",)),
+    ):
+        if table.name not in tables:
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table.name)}
+        for name in column_names:
+            if name not in existing:
+                definition = CreateColumn(table.c[name]).compile(dialect=conn.dialect)
+                guard = "IF NOT EXISTS " if dialect == "postgresql" else ""
+                conn.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {guard}{definition}")
 
     if "netlab_topic_progress" in tables:
         cols = {c["name"] for c in inspector.get_columns("netlab_topic_progress")}

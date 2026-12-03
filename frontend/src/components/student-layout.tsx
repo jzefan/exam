@@ -27,7 +27,7 @@ const navItems = [
   { to: "/student", label: "工作台", icon: Home, end: true },
   { to: "/my-exams", label: "我的考试", icon: ClipboardList },
   { to: "/wrong-answers", label: "错题回顾", icon: NotebookPen },
-  { to: "/netlab", label: "网络实训", icon: Network },
+  { to: "/student/netlab", label: "网络实训", icon: Network },
 ];
 
 export function StudentLayout() {
@@ -101,6 +101,11 @@ export function StudentLayout() {
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
+            <Button asChild variant="ghost" size="icon" className="md:hidden">
+              <NavLink to="/student/netlab" aria-label="网络实训" title="网络实训">
+                <Network aria-hidden="true" />
+              </NavLink>
+            </Button>
             <ThemeCustomizer />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

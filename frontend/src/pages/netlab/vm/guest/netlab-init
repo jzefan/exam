@@ -1,0 +1,27 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+if [ "$1" = shell ]; then
+    cd /root || exit 1
+    export HOME=/root TERM=xterm PS1='netlab:\w# '
+    printf 'NetLab Linux  |  %s\nType exit to shut down the virtual machine.\n' "$(uname -r)"
+    /bin/sh -i
+    printf 'EXIT\n' > /dev/ttyS1
+    exit
+fi
+
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+hostname netlab
+ip link set lo up
+ip link set eth0 up
+mkdir -p /var/www
+echo 'Welcome to NetLab' > /var/www/index.html
+socat TCP4-LISTEN:8080,bind=127.0.0.1,reuseaddr,fork EXEC:/netlab-http &
+
+cat > /etc/inittab <<'EOF'
+ttyS0::once:/netlab-init shell
+ttyS1::respawn:/netlab-control
+EOF
+exec /sbin/init

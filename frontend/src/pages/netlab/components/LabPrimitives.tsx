@@ -396,13 +396,16 @@ export function OperationAndSubmitSection({
   submittedResult,
   hintLevelUsed = 0,
   isSandbox = false,
+  reviewOnly = false,
+  includeChallenge = true,
+  submitDisabled = false,
   savedStars = 0,
   hasNextTopic = false,
   onSubmit,
   onChallengeMastered,
   onNextTopic,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   topicKey: string;
   tier: NetLabTier;
   takeawayTitle: string;
@@ -411,6 +414,9 @@ export function OperationAndSubmitSection({
   submittedResult: LabEvaluation | null;
   hintLevelUsed?: number;
   isSandbox?: boolean;
+  reviewOnly?: boolean;
+  includeChallenge?: boolean;
+  submitDisabled?: boolean;
   savedStars?: number;
   hasNextTopic?: boolean;
   onSubmit: () => void;
@@ -430,9 +436,10 @@ export function OperationAndSubmitSection({
     setChallengeResult(null);
   }, [topicKey, tier]);
 
-  // Automatically load the post-lab counterfactual micro-challenge once lab passes
+  const canReview = includeChallenge && Boolean(submittedResult?.passed || (reviewOnly && savedStars > 0));
+  // A recorded VM result also unlocks the challenge after the temporary guest is closed.
   useEffect(() => {
-    if (!submittedResult?.passed || isSandbox) return;
+    if (!canReview || isSandbox) return;
     let cancelled = false;
     fetchTopicMicroChallenge(topicKey, tier)
       .then((data) => {
@@ -444,7 +451,7 @@ export function OperationAndSubmitSection({
     return () => {
       cancelled = true;
     };
-  }, [submittedResult?.passed, isSandbox, topicKey, tier]);
+  }, [canReview, isSandbox, topicKey, tier]);
 
   const handleAnswerChallenge = async () => {
     if (selectedOpt === null) return;
@@ -468,6 +475,7 @@ export function OperationAndSubmitSection({
   const showTakeaway =
     isSandbox || challengeAlreadyPassed || Boolean(challengeResult?.challenge_passed);
 
+  if (reviewOnly && !canReview && !challengeAlreadyPassed) return null;
   return (
     <section
       id="netlab-sec-operation"
@@ -475,9 +483,9 @@ export function OperationAndSubmitSection({
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/70 pb-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-serif text-lg italic text-emerald-400">04</span>
+          {!reviewOnly && <span className="font-serif text-lg italic text-emerald-400">04</span>}
           <h2 className="text-base font-semibold text-zinc-100">
-            虚拟仿真实验台与闭环验证
+            {reviewOnly ? "课后巩固" : includeChallenge ? "虚拟仿真实验台与闭环验证" : "虚拟仿真实验台"}
           </h2>
           {savedStars > 0 && !isSandbox ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs text-emerald-300 ring-1 ring-emerald-500/25">
@@ -501,71 +509,74 @@ export function OperationAndSubmitSection({
       {!collapsed ? (
         <>
           {/* 虚拟实验主画布 */}
-          <div>{children}</div>
+          {children && <div>{children}</div>}
 
           {/* 提交按钮栏 */}
-          <div className="border-t border-zinc-800/80 pt-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-3.5">
-              <div className="min-w-0 flex-1">
-                {submittedResult ? (
-                  <div
-                    className={cn(
-                      "rounded-lg border px-4 py-3 text-sm",
-                      submittedResult.passed
-                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                        : "border-rose-500/40 bg-rose-500/10 text-rose-300",
-                    )}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 font-semibold">
-                        <span>
-                          {submittedResult.passed ? "✓ 工单验收通过" : "✗ 工单尚未达标"}
-                        </span>
-                        {!isSandbox ? (
-                          <span className="inline-flex items-center gap-1.5 font-mono text-xs">
-                            <StarRating stars={effectiveStars} size={13} />
-                            <span>({submittedResult.score} 分)</span>
+          <div className={cn("space-y-4", !reviewOnly && "border-t border-zinc-800/80 pt-4")}>
+            {!reviewOnly && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-3.5">
+                <div className="min-w-0 flex-1">
+                  {submittedResult ? (
+                    <div
+                      className={cn(
+                        "rounded-lg border px-4 py-3 text-sm",
+                        submittedResult.passed
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                          : "border-rose-500/40 bg-rose-500/10 text-rose-300",
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-semibold">
+                          <span>
+                            {submittedResult.passed ? "✓ 工单验收通过" : "✗ 工单尚未达标"}
                           </span>
+                          {!isSandbox ? (
+                            <span className="inline-flex items-center gap-1.5 font-mono text-xs">
+                              <StarRating stars={effectiveStars} size={13} />
+                              <span>({submittedResult.score} 分)</span>
+                            </span>
+                          ) : null}
+                        </div>
+                        {hasNextTopic && onNextTopic && (showTakeaway || !submittedResult.passed) ? (
+                          <button
+                            type="button"
+                            onClick={onNextTopic}
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:border-amber-400/50 hover:text-amber-300"
+                          >
+                            进入下一课题 →
+                          </button>
                         ) : null}
                       </div>
-                      {hasNextTopic && onNextTopic && (showTakeaway || !submittedResult.passed) ? (
-                        <button
-                          type="button"
-                          onClick={onNextTopic}
-                          className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:border-amber-400/50 hover:text-amber-300"
-                        >
-                          进入下一课题 →
-                        </button>
-                      ) : null}
+                      <p className="mt-1.5 font-mono text-[0.8125rem] leading-relaxed opacity-95">
+                        {submittedResult.passed
+                          ? `验收结论：${submittedResult.statusText}`
+                          : `阻塞原因：${submittedResult.statusText}`}
+                      </p>
                     </div>
-                    <p className="mt-1.5 font-mono text-[0.8125rem] leading-relaxed opacity-95">
-                      {submittedResult.passed
-                        ? `验收结论：${submittedResult.statusText}`
-                        : `阻塞原因：${submittedResult.statusText}`}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 text-sm text-zinc-400">
-                    <Sparkles size={15} className="shrink-0 text-amber-400" />
-                    <span>
-                      完成拓扑配置、终端命令或参数调优后，点击右侧{" "}
-                      <strong className="font-semibold text-zinc-200">“提交工单验证”</strong> 生成因果对比复盘报告。
-                    </span>
-                  </div>
-                )}
-              </div>
+                  ) : (
+                    <div className="flex items-center gap-2 text-sm text-zinc-400">
+                      <Sparkles size={15} className="shrink-0 text-amber-400" />
+                      <span>
+                        完成拓扑配置、终端命令或参数调优后，点击右侧{" "}
+                        <strong className="font-semibold text-zinc-200">“提交工单验证”</strong> 生成因果对比复盘报告。
+                      </span>
+                    </div>
+                  )}
+                </div>
 
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onSubmit}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-semibold text-zinc-950 shadow-sm transition-colors hover:bg-amber-300"
-                >
-                  <CheckCircle2 size={15} />
-                  {isSandbox ? "保存实验快照" : "提交工单验证"}
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onSubmit}
+                    disabled={submitDisabled}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-semibold text-zinc-950 shadow-sm transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <CheckCircle2 size={15} />
+                    {isSandbox ? "保存实验快照" : "提交工单验证"}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* 阶段 3：前后状态对比因果复盘卡 (Diagnostic State Diff) */}
             {submittedResult &&
@@ -626,7 +637,7 @@ export function OperationAndSubmitSection({
             ) : null}
 
             {/* 阶段 4：黄金 30 秒反事实变式追问 (Post-Lab Retrieval Practice) */}
-            {submittedResult?.passed && challenge && !isSandbox ? (
+            {canReview && challenge && !isSandbox ? (
               <div className="space-y-3.5 rounded-xl border border-amber-400/30 bg-zinc-950/90 p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">

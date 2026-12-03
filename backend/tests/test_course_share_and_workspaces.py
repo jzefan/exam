@@ -1,14 +1,18 @@
 """Public course contract across anonymous visitors, publishers and two teachers."""
 
+from datetime import datetime, timezone
+from uuid import UUID
+
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.auth.models import User
 from app.auth.schemas import UserCreate
 from app.auth.security import create_access_token
 from app.auth.service import create_user
 from app.database import get_db
+from app.exams.models import Exam, ExamQuestion, ExamStudent, GradingStatus
 from app.job_models.models import LearningResource
 from app.learning.models import Direction, KnowledgePoint, Major
 from app.main import app
@@ -107,6 +111,48 @@ async def env(db_session):
     db_session.add(PaperQuestion(paper_id=paper.id, question_id=q.id, order=0))
     await db_session.commit()
     return {**result, "course": str(course.id), "kp": str(kp.id), "question": str(q.id), "paper": str(paper.id)}
+
+
+async def test_course_list_aggregates_each_question_exam_and_pending_submission_once(client, env, db_engine, db_session):
+    course = await db_session.get(KnowledgePoint, UUID(env["course"]))
+    question = await db_session.get(Question, UUID(env["question"]))
+    question.knowledge_points.append(course)
+    db_session.add(Question(
+        type=QuestionType.TRUE_FALSE, title="未关联知识点的题库题", content={"text": "题干"},
+        answer={"correct": True}, difficulty=1, owner_id=course.owner_id,
+        created_by=course.owner_id, question_bank_id=question.question_bank_id,
+    ))
+    for category in ("exam", "practice"):
+        exam = Exam(title=category, category=category, course_kp_id=course.id,
+                    created_by=course.owner_id, owner_id=course.owner_id)
+        db_session.add(exam)
+        await db_session.flush()
+        db_session.add_all([
+            ExamQuestion(exam_id=exam.id, question_id=question.id),
+            ExamStudent(
+                exam_id=exam.id, student_id=env["student"]["id"],
+                submitted_at=datetime.now(timezone.utc), grading_status=GradingStatus.PENDING_AI.value,
+            ),
+        ])
+    await db_session.commit()
+
+    subtree_queries = []
+
+    def record_query(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "WITH RECURSIVE" in statement and "course_subtrees(" in statement:
+            subtree_queries.append(statement)
+
+    event.listen(db_engine.sync_engine, "before_cursor_execute", record_query)
+    try:
+        response = await client.get("/api/teacher/courses", headers=env["author"]["headers"])
+    finally:
+        event.remove(db_engine.sync_engine, "before_cursor_execute", record_query)
+    assert response.status_code == 200, response.text
+    summary = next(row for row in response.json() if row["id"] == env["course"])
+    assert summary["question_count"] == 2
+    assert summary["material_count"] == 1
+    assert summary["exam_count"] == summary["assignment_count"] == summary["pending_count"] == 1
+    assert len(subtree_queries) <= 3
 
 
 async def publish(client, env):

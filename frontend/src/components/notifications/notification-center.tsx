@@ -112,7 +112,6 @@ export function NotificationCenter() {
               <div className="flex min-h-40 flex-col items-center justify-center gap-2 px-4 py-10 text-center">
                 <Bell size={28} className="text-muted-foreground/40" />
                 <p className="text-sm font-medium text-foreground">暂无通知</p>
-                <p className="text-xs text-muted-foreground">新的站内消息会显示在这里。</p>
               </div>
             ) : (
               <div className="space-y-1">

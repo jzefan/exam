@@ -481,7 +481,9 @@ export function ExamCardEmptyState({
         <ClipboardList size={32} className="text-muted-foreground/30" />
       </div>
       <p className="text-sm font-medium text-muted-foreground">{title}</p>
-      <p className="text-xs text-muted-foreground/60 mt-1">{description}</p>
+      {description ? (
+        <p className="text-xs text-muted-foreground/60 mt-1">{description}</p>
+      ) : null}
     </div>
   );
 }

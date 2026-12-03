@@ -174,7 +174,7 @@ export function KnowledgeImportDialog({
                 {!loading && !error && (
                   <KnowledgeImportTreePreview
                     paths={paths}
-                    emptyText="左侧上传文件后，会在这里以层级树方式预览识别出的知识路径。"
+                    emptyText="上传文件后预览知识结构"
                     onRemoveNode={removeTreeNode}
                   />
                 )}

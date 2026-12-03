@@ -1885,7 +1885,7 @@ async def get_classroom_state(
             select(
                 StudentExamAnswer.question_id, ExamQuestion.order, Question.title, Question.type,
                 func.coalesce(ExamQuestion.score_override, Question.score), StudentExamAnswer.score_awarded,
-                StudentExamAnswer.feedback,
+                StudentExamAnswer.answer_content, StudentExamAnswer.feedback,
             )
             .join(ExamQuestion, ExamQuestion.exam_id == StudentExamAnswer.exam_id)
             .join(Question, Question.id == ExamQuestion.question_id)
@@ -1895,7 +1895,7 @@ async def get_classroom_state(
             )
             .order_by(ExamQuestion.order.desc())
         )).all()
-        for question_id, order, question_title, question_type, total_score, score, feedback in results:
+        for question_id, order, question_title, question_type, total_score, score, answer_content, feedback in results:
             feedback = feedback or {}
             state = "graded"
             if not feedback.get("manual_score"):
@@ -1911,6 +1911,7 @@ async def get_classroom_state(
             has_ai_feedback = not feedback.get("grading_failed") or bool(feedback.get("dimensions"))
             feedback_items.append(ClassroomQuestionFeedback(
                 question_id=question_id, order=order, title=question_title, grading_state=state,
+                answer_content=answer_content,
                 score_awarded=score if show_score and state == "graded" else None,
                 total_score=total_score if show_score else None,
                 teacher_comment=feedback.get("teacher_comment"),

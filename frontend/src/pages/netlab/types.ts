@@ -1,5 +1,5 @@
 export type NetLabTier = "foundation" | "standard" | "advanced";
-export type NetLabSimMode = "topology_sim" | "protocol_bench" | "sandbox";
+export type NetLabSimMode = "topology_sim" | "protocol_bench" | "sandbox" | "linux_vm";
 
 export interface NetLabTierOption {
   key: NetLabTier;

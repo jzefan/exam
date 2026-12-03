@@ -255,7 +255,7 @@ export function KnowledgeCatalogDraftEditor({
               </div>
               {isRoot ? (
                 <p className="text-xs text-muted-foreground">
-                  课程根节点由课程本身决定，不能在这里改名。
+                  课程根节点名称请在课程设置中修改
                 </p>
               ) : null}
             </div>

@@ -1009,7 +1009,7 @@ export function PaperDetailPage() {
     <div className="mx-auto w-full max-w-[1280px]">
       <PageIntroHeader
         title={currentPaper.title}
-        description={currentPaper.description || "试卷详情：查看题目构成、题型分布，并可复制、AI 再生成或直接发起考试。"}
+        description={currentPaper.description || undefined}
         onBack={handleBack}
         backLabel={backLabel}
         embedded
